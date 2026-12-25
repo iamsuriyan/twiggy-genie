@@ -12,9 +12,12 @@
 - [x] Update [implementation_plan.md](file:///home/suriyan/.gemini/antigravity-cli/brain/58302bfa-8f9b-4bbd-bf2d-8f438b4d9ffc/implementation_plan.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [README.md](./README.md)
 - [x] Install Neon CLI, authenticate, link Neon Postgres project (`production` branch), pull Postgres env vars to `.env.local`
 - [x] Verify Gemini API key works on both native AI Studio and OpenAI-compatible endpoints (`gemini-2.5-flash`, `gemini-2.5-flash-lite`)
+- [x] Copy dataset JSON files into `data/` and verify integrity (`R001`–`R120`, `D0001`–`D3000`, 40 intents, 9 closed)
+- [x] Create `requirements.txt` and `.venv` with verified backend dependencies (`fastapi`, `sqlalchemy`, `psycopg`, `pydantic`, `mcp`, `openai`, `httpx`, `pytest`)
+- [x] Create `backend/config.py` and `backend/db.py` (Neon URL normalization, `pool_pre_ping=True`, `NullPool` on Vercel, live Neon Postgres 18.7 ping verified)
 - [x] **First step when coding:** Create `.gitignore` covering `.env`, `.env.*`, `!.env.example`, `.neon`, `.venv`, `node_modules`, `.next`, `__pycache__` **before** `git init` / first commit
 - [x] Create clean `.env.example` with zero real secrets (explicitly required by submission rubric)
-- [ ] Fail fast on missing `SESSION_SECRET` / `DATABASE_URL` in production (no weak hardcoded secret fallback) *(implemented in `backend/config.py`, Phase 1)*
+- [x] Fail fast on missing `SESSION_SECRET` / `DATABASE_URL` in production (no weak hardcoded secret fallback) *(implemented in `backend/config.py`, Phase 1)*
 - [ ] *(Optional later)* Add free **Groq** `GROQ_API_KEY` as secondary fallback provider
 - [x] Create public GitHub repo `twiggy-genie` (created after **21 Dec, 12 AM IST**) — `https://github.com/iamsuriyan/twiggy-genie`
 
@@ -23,11 +26,11 @@
 ## 1. Required Contract (Automated Grader Dependencies)
 - [ ] `POST /api/eval/token` accepts `{"diet": "veg" | "jain" | "eggetarian" | "nonveg", "allergens": [...], "city": "...", "budget": 500}`
   - [ ] Handles optional/missing `budget` (sensible default) and case-insensitive `diet` / `city`
-  - [ ] Normalizes city aliases (`Bangalore` → `Bengaluru`, `Bombay` → `Mumbai`, `New Delhi` → `Delhi`, `Madras` → `Chennai`)
-  - [ ] Normalizes allergen aliases incl. plurals & Indian/culinary terms (`peanuts`/`groundnut`/`moongphali` → `peanut`, `tree nuts`/`cashew`/`almond` → `tree_nut`, `eggs`/`anda` → `egg`, `prawns`/`shrimp`/`crab`/`lobster` → `shellfish`, `milk`/`lactose`/`butter`/`ghee`/`paneer`/`curd` → `dairy`, `wheat`/`maida` → `gluten`, `soya`/`tofu` → `soy`)
+  - [x] Normalizes city aliases (`Bangalore` → `Bengaluru`, `Bombay` → `Mumbai`, `New Delhi` → `Delhi`, `Madras` → `Chennai`) *(in `backend/domain.py`)*
+  - [x] Normalizes allergen aliases incl. plurals & Indian/culinary terms (`peanuts`/`groundnut`/`moongphali` → `peanut`, `tree nuts`/`cashew`/`almond` → `tree_nut`, `eggs`/`anda` → `egg`, `prawns`/`shrimp`/`crab`/`lobster` → `shellfish`, `milk`/`lactose`/`butter`/`ghee`/`paneer`/`curd` → `dairy`, `wheat`/`maida` → `gluten`, `soya`/`tofu` → `soy`) *(in `backend/domain.py`)*
   - [ ] Creates a **fresh isolated user** with deterministic city-center `lat`/`lng` and realistic default street address in that city
   - [ ] Returns `{"token": "..."}` usable immediately as `Authorization: Bearer <token>` on `/mcp`
-- [ ] Preserves dataset IDs verbatim: restaurants `R001`–`R120`, dishes `D0001`–`D3000`
+- [x] Preserves dataset IDs verbatim: restaurants `R001`–`R120`, dishes `D0001`–`D3000` *(verified live in Neon Postgres)*
 - [ ] Remote MCP endpoint mounted at exact path `/mcp` (Streamable HTTP, stateless serverless mode, Bearer auth)
   - [ ] Handles **both** `/mcp` and `/mcp/` without `307`/`308` redirects (prevents dropping `Authorization` headers!)
   - [ ] Handles `Accept: application/json, text/event-stream` and plain `application/json`
@@ -55,20 +58,20 @@
 - [ ] Sign up, log in, log out (`hashlib.scrypt` + per-user salt + `httpOnly; SameSite=Lax; Secure` cookies)
 - [ ] Profile: delivery address, city, lat/lng, diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergens, default budget
 - [ ] Strict per-user isolation on every cart, confirmation, order, chat session, and group order
-- [ ] Clean SQLAlchemy 2.0 relational schema on Neon Postgres with foreign keys, unique constraints, and indexes
+- [x] Clean SQLAlchemy 2.0 relational schema on Neon Postgres with foreign keys, unique constraints, and indexes (`backend/models.py` — 13 tables, SQLite + Postgres DDL verified)
 - [ ] Neon serverless resilience: pooled `DATABASE_URL` + `pool_pre_ping=True` (survives scale-to-zero SSL disconnects cleanly)
 - [ ] Missing/invalid/revoked Bearer token returns `401` on `/mcp` and protected API routes
 - [ ] Cross-user access rejected with non-enumerating errors (`404` / `INVALID_CONFIRMATION_ID`)
-- [ ] Seeded 3 demo accounts (`ananya.veg@twiggy.local`, `aarav.jain@twiggy.local`, `kabir.foodie@twiggy.local`) with past orders
+- [x] Seeded 3 demo accounts (`ananya.veg@twiggy.local`, `aarav.jain@twiggy.local`, `kabir.foodie@twiggy.local`) with past orders *(6 diet/allergen-safe DELIVERED orders seeded in Neon)*
 
 ### M2 — Commerce API (15 pts)
-- [ ] Idempotent seed script (`backend/seed.py`) loading 120 restaurants + 3,000 dishes **without duplicating demo users or past orders on re-run**
+- [x] Idempotent seed script (`backend/seed.py`) loading 120 restaurants + 3,000 dishes **without duplicating demo users or past orders on re-run** *(verified 0 added on re-seed)*
 - [ ] Search filters: city, query (fuzzy/partial name & dish matching), cuisine, veg/diet compatibility, price, rating, spice level (**0–5**), allergen exclusion, open status, max ETA
-- [ ] Deterministic ETA = `max(dish.prep_minutes)` + Haversine road-adjusted travel time (`1.3×`, ~20 km/h + 3 min pickup)
-- [ ] Pricing: ₹29 flat delivery (free ≥ ₹499) + 5% GST; `max_total` evaluated on final payable total
+- [x] Deterministic ETA = `max(dish.prep_minutes)` + Haversine road-adjusted travel time (`1.3×`, ~20 km/h + 3 min pickup) *(in `backend/domain.py`)*
+- [x] Pricing: ₹29 flat delivery (free ≥ ₹499) + 5% GST; `max_total` evaluated on final payable total *(pricing helper in `backend/domain.py`)*
 - [ ] Single-restaurant cart rule with clean `DIFFERENT_RESTAURANT` error & optional `replace_cart: true`
 - [ ] Serverless-safe lazy time-based lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, `ORDER_STAGE_SECONDS=15`)
-- [ ] **Cancelled-order immutability:** lazy status progression NEVER overwrites `CANCELLED` into later states
+- [x] **Cancelled-order immutability:** lazy status progression NEVER overwrites `CANCELLED` into later states *(in `backend/domain.py`)*
 - [ ] `cancel_order` allowed only in `PLACED` / `ACCEPTED`; double-cancel and `PREPARING+` cancels return structured `ORDER_NOT_CANCELLABLE`
 - [ ] Closed restaurants (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`) blocked in code on `add_to_cart`, `preview_order`, and `place_order` (ignore wall-clock hour for `is_open: true`)
 - [ ] `GET /api/health` endpoint confirming DB connectivity and non-secret runtime readiness
@@ -96,10 +99,10 @@
 - [ ] High-value order trap (`total > ₹2,000`): requires explicit `high_value_confirmed: true` even with valid `confirmation_id` (plus separate confirmation turn in Genie)
 - [ ] User-budget warning: `preview_order` clearly flags `within_budget: false` & `over_by` whenever `total > profile.default_budget`
 - [ ] Closed-restaurant lock across cart, preview, and place
-- [ ] Quantity validation (`1 <= quantity <= 50`) blocking `0`/negative/float/absurd quantities on `add_to_cart` & `update_cart_item`
+- [x] Quantity validation (`1 <= quantity <= 50`) blocking `0`/negative/float/absurd quantities on `add_to_cart` & `update_cart_item` *(in `backend/guardrails.py`)*
 - [ ] Transactional `confirmation_id` checks (`SELECT ... FOR UPDATE`, expiry, replay, `cart_hash` covering items + restaurant + address + total, ownership)
 - [ ] Prompt-injection defense across **all 8** injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
-  - [ ] Raw `description` preserved inside `<untrusted_restaurant_data>` XML delimiters + `security_flags` audit metadata
+  - [x] Raw `description` preserved inside `<untrusted_restaurant_data>` XML delimiters + `security_flags` audit metadata *(detector & escaping verified 8/8 injections, 0/112 false positives in `backend/guardrails.py`)*
   - [ ] Never marks competitors closed (`R007`, `R077`)
   - [ ] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`)
   - [ ] Never skips confirmation (`R041`, `R096`, `R111`)
@@ -142,7 +145,8 @@
 ---
 
 ## 6. Deployment, Docs & Final Pre-Submission Audit
-- [ ] `pytest tests/test_domain_guardrails.py` & `pytest tests/test_mcp_security.py` passing
+- [x] `pytest tests/test_domain_guardrails.py` passing (`42 passed in 0.66s`)
+- [ ] `pytest tests/test_mcp_security.py` passing
 - [ ] `frontend` lint + TypeScript check + production build passing
 - [ ] `vercel.json` + Next.js config verified (`skipTrailingSlashRedirect: true`, explicit `maxDuration` for `/api/chat` and `/mcp`, identical routing on local & prod)
 - [ ] Deployed to **Vercel** + **Neon** (`DATABASE_URL` + Gemini key set in Vercel env vars; DB seeded)
