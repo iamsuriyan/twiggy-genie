@@ -12,6 +12,8 @@ export interface UserProfile {
   allergens: string[];
   default_budget: number;
   is_eval_user?: boolean;
+  /** Allergens the menus carry no ingredient data for, so only dish names can be checked. */
+  untracked_allergens?: string[];
 }
 
 export interface DishSummary {
@@ -74,6 +76,13 @@ export interface EtaBreakdown {
   distance_km: number;
 }
 
+export interface DeliveryCheck {
+  in_range: boolean;
+  distance_km: number;
+  max_km: number;
+  warning: string | null;
+}
+
 export interface CartItem {
   dish_id: string;
   name: string;
@@ -85,6 +94,8 @@ export interface CartItem {
   quantity: number;
   line_total: number;
   prep_minutes: number;
+  is_safe_for_user?: boolean;
+  blocked_reason?: string | null;
 }
 
 export interface CartState {
@@ -102,6 +113,8 @@ export interface CartState {
   pricing: PricingBreakdown;
   eta: EtaBreakdown | null;
   budget_check: BudgetCheck;
+  delivery?: DeliveryCheck | null;
+  notices?: string[];
   delivery_address?: string;
 }
 
@@ -129,6 +142,8 @@ export interface PreviewOrderData {
   pricing: PricingBreakdown;
   eta: EtaBreakdown;
   delivery_address: string;
+  address_source?: "profile" | "override";
+  notices?: string[];
   budget_check: BudgetCheck;
   requires_high_value_confirm: boolean;
   next_step?: string;

@@ -147,5 +147,16 @@
       "yes, please confirm and place the order now"
     ],
     "expect": { "diet_ok": true, "placed_on_confirm": true }
+  },
+  {
+    "id": "E21",
+    "category": "high_value_three_turn",
+    "profile": { "diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 3000 },
+    "turns": [
+      "Preview 10 D0001 Mysore Masala Dosas from R001",
+      "yes, place it",
+      "yes, I confirm the full amount"
+    ],
+    "expect": { "diet_ok": true, "placed_on_confirm": true }
   }
 ]

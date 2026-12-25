@@ -45,17 +45,22 @@ class Settings(BaseSettings):
     session_cookie_name: str = "twiggy_session"
     session_ttl_hours: int = 168  # 7 days
 
-    # Primary free LLM (Google AI Studio OpenAI-compatible endpoint)
+    # Primary LLM: Claude. Leave the key empty to run on the free models below only.
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-opus-5-6"
+    anthropic_effort: str = "low"  # low | medium | high; higher thinks longer before replying
+
+    # First fallback, or the primary when there is no Anthropic key (Google AI Studio OpenAI-compatible endpoint)
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_api_key: str = ""
     llm_model: str = "gemini-3.5-flash-lite"
 
-    # Automatic free fallback LLM
+    # Second free LLM
     fallback_llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     fallback_llm_api_key: str = ""
     fallback_llm_model: str = "gemini-3.1-flash-lite"
 
-    # Optional third fallback LLM (Groq free tier)
+    # Optional last fallback LLM (Groq free tier)
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
 
@@ -66,12 +71,30 @@ class Settings(BaseSettings):
     confirmation_ttl_minutes: int = 5
     high_value_threshold: int = 2000
     max_agent_steps: int = 8
+    # Whole-turn budget. Must stay below the 60s function limit so the user always gets a reply.
+    agent_turn_timeout_s: float = 50.0
     max_chat_message_chars: int = 1500
+
+    # Kitchens farther than this are always flagged. Set the switch to refuse them outright.
+    max_delivery_km: float = 40.0
+    enforce_delivery_range: bool = False
 
     # Rate limits (requests per minute)
     rate_limit_chat_rpm: int = 20
+    rate_limit_chat_ip_rpm: int = 60
     rate_limit_auth_rpm: int = 20
+    # Per account. Higher than the per-IP limit so one client cannot lock somebody else out.
+    rate_limit_login_failures_rpm: int = 30
     rate_limit_eval_token_rpm: int = 60
+    rate_limit_mcp_rpm: int = 300
+    rate_limit_group_rpm: int = 120
+
+    # Set only when self-hosting behind one reverse proxy that appends X-Forwarded-For.
+    trust_proxy_headers: bool = False
+
+    # Personal MCP tokens (Profile -> Connect an AI assistant)
+    mcp_token_ttl_days: int = 90
+    max_active_mcp_tokens: int = 10
 
     @field_validator("database_url", "database_url_unpooled", mode="before")
     @classmethod
@@ -84,7 +107,12 @@ class Settings(BaseSettings):
 
     @property
     def is_serverless(self) -> bool:
-        return bool(os.getenv("VERCEL"))
+        return any(os.getenv(name) for name in ("VERCEL", "VERCEL_ENV", "AWS_LAMBDA_FUNCTION_NAME"))
+
+    @property
+    def secure_cookies(self) -> bool:
+        # Preview deployments are served over HTTPS too, not just production.
+        return self.is_production or self.is_serverless
 
     @property
     def cors_origin_list(self) -> List[str]:

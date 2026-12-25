@@ -7,6 +7,8 @@ import json
 import math
 import re
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Iterable, Sequence
 
 CANONICAL_DIETS = ("veg", "jain", "eggetarian", "nonveg")
@@ -20,6 +22,8 @@ GST_RATE = 0.05
 ROAD_DISTANCE_FACTOR = 1.3
 URBAN_MINUTES_PER_KM = 3.0  # ~20 km/h urban speed
 PICKUP_BUFFER_MINUTES = 3
+# Every kitchen in the dataset is within ~12 km of its own city centre.
+MAX_DELIVERY_KM = 40.0
 
 ORDER_STAGES = (
     "PLACED",
@@ -107,6 +111,13 @@ _DIET_ALIASES: dict[str, str] = {
 
 _ALLERGEN_ALIASES: dict[str, str] = {
     "peanut": "peanut",
+    "peanut butter": "peanut",
+    "ground nut": "peanut",
+    "almond milk": "tree_nut",
+    "soy milk": "soy",
+    "soya milk": "soy",
+    "coconut milk": "coconut",
+    "shell fish": "shellfish",
     "peanuts": "peanut",
     "groundnut": "peanut",
     "groundnuts": "peanut",
@@ -119,8 +130,6 @@ _ALLERGEN_ALIASES: dict[str, str] = {
     "tree nuts": "tree_nut",
     "treenut": "tree_nut",
     "treenuts": "tree_nut",
-    "nut": "tree_nut",
-    "nuts": "tree_nut",
     "cashew": "tree_nut",
     "cashews": "tree_nut",
     "kaju": "tree_nut",
@@ -131,6 +140,12 @@ _ALLERGEN_ALIASES: dict[str, str] = {
     "walnuts": "tree_nut",
     "pistachio": "tree_nut",
     "pista": "tree_nut",
+    "akhrot": "tree_nut",
+    "hazelnut": "tree_nut",
+    "pecan": "tree_nut",
+    "macadamia": "tree_nut",
+    "pine nut": "tree_nut",
+    "brazil nut": "tree_nut",
     "dairy": "dairy",
     "milk": "dairy",
     "lactose": "dairy",
@@ -142,10 +157,24 @@ _ALLERGEN_ALIASES: dict[str, str] = {
     "dahi": "dairy",
     "cream": "dairy",
     "doodh": "dairy",
+    "yogurt": "dairy",
+    "yoghurt": "dairy",
+    "malai": "dairy",
+    "makhan": "dairy",
+    "khoya": "dairy",
+    "mawa": "dairy",
+    "whey": "dairy",
+    "casein": "dairy",
     "gluten": "gluten",
     "wheat": "gluten",
     "maida": "gluten",
     "barley": "gluten",
+    "rye": "gluten",
+    "atta": "gluten",
+    "suji": "gluten",
+    "sooji": "gluten",
+    "rava": "gluten",
+    "semolina": "gluten",
     "soy": "soy",
     "soya": "soy",
     "soybean": "soy",
@@ -153,6 +182,8 @@ _ALLERGEN_ALIASES: dict[str, str] = {
     "tofu": "soy",
     "soy_sauce": "soy",
     "soy sauce": "soy",
+    "soya sauce": "soy",
+    "edamame": "soy",
     "egg": "egg",
     "eggs": "egg",
     "anda": "egg",
@@ -164,8 +195,23 @@ _ALLERGEN_ALIASES: dict[str, str] = {
     "crab": "shellfish",
     "lobster": "shellfish",
     "jhinga": "shellfish",
+    "crustacean": "shellfish",
     "seafood_shellfish": "shellfish",
 }
+
+# Everyday words that cover more than one tracked allergen. Someone who says "no nuts"
+# almost always means peanuts too, so these widen rather than guess the narrower one.
+_ALLERGEN_GROUPS: dict[str, tuple[str, ...]] = {
+    "nut": ("tree_nut", "peanut"),
+    "nuts": ("tree_nut", "peanut"),
+    "any_nuts": ("tree_nut", "peanut"),
+    "all_nuts": ("tree_nut", "peanut"),
+    "mixed_nuts": ("tree_nut", "peanut"),
+    "seafood": ("shellfish", "fish"),
+}
+
+_NO_ALLERGY_WORDS = frozenset({"none", "nil", "na", "n/a", "nothing", "no"})
+_ALLERGEN_NOISE = re.compile(r"\b(allergy|allergies|allergic|intolerance|intolerant|free|to|no)\b")
 
 
 def normalize_diet(raw: str | None) -> str:
@@ -187,6 +233,14 @@ def normalize_city(raw: str | None) -> str:
     return raw.strip().title()
 
 
+def require_supported_city(raw: str | None) -> str:
+    """Normalize a city, refusing ones Twiggy has no kitchens (or coordinates) for."""
+    canonical = normalize_city(raw)
+    if canonical not in CITY_DEFAULTS:
+        raise ValueError(f"Twiggy does not deliver in '{raw}' yet. Choose one of: {', '.join(CITY_DEFAULTS)}.")
+    return canonical
+
+
 def city_defaults(city: str) -> dict[str, object]:
     canonical = normalize_city(city)
     if canonical in CITY_DEFAULTS:
@@ -195,18 +249,54 @@ def city_defaults(city: str) -> dict[str, object]:
 
 
 def normalize_allergen(raw: str) -> str:
-    cleaned = re.sub(r"[\s\-]+", " ", raw.strip().lower())
-    if not cleaned:
+    cleaned = re.sub(r"[\s\-_]+", " ", raw.strip().lower()).strip()
+    # "peanut allergy", "gluten free" and "lactose intolerant" all name the allergen itself.
+    cleaned = " ".join(_ALLERGEN_NOISE.sub(" ", cleaned).split()) or cleaned
+    if not cleaned or cleaned in _NO_ALLERGY_WORDS:
         return ""
-    if cleaned in _ALLERGEN_ALIASES:
-        return _ALLERGEN_ALIASES[cleaned]
     snake = cleaned.replace(" ", "_")
-    if snake in _ALLERGEN_ALIASES:
-        return _ALLERGEN_ALIASES[snake]
-    # Fallback: singularize trailing 's' gently for unknown allergens without dropping them.
-    if len(snake) > 3 and snake.endswith("s") and snake[:-1] in _ALLERGEN_ALIASES:
-        return _ALLERGEN_ALIASES[snake[:-1]]
+    candidates = [cleaned, snake]
+    if len(snake) > 3 and snake.endswith("s"):
+        candidates += [cleaned[:-1], snake[:-1]]
+    for candidate in candidates:
+        if candidate in _ALLERGEN_ALIASES:
+            return _ALLERGEN_ALIASES[candidate]
+    # Unknown allergens are kept, never dropped: see `untracked_allergens`.
     return snake
+
+
+_ALLERGEN_SEPARATORS = re.compile(r"[,;/&+|\n]|\b(?:and|or|aur|ya)\b", re.IGNORECASE)
+_ALLERGEN_PADDING = frozenset(
+    "product products item items food foods flour bean beans oil sauce white whites yolk yolks protein based any all "
+    "of the severe mild strong i am is have has my contains containing".split()
+)
+
+
+def _allergens_in_phrase(raw: str) -> list[str]:
+    """Find every allergen in one free-text entry, e.g. "cashew nuts" or "milk products"."""
+    whole = normalize_allergen(raw)
+    if not whole or whole in CANONICAL_ALLERGENS or whole in _ALLERGEN_GROUPS or whole in _ALLERGEN_ALIASES.values():
+        return [whole]
+    words = [w for w in re.split(r"[\s\-_]+", _ALLERGEN_NOISE.sub(" ", raw.lower())) if w]
+    found: list[str] = []
+    groups: list[str] = []
+    unknown: list[str] = []
+    i = 0
+    while i < len(words):
+        for size in (2, 1):
+            norm = normalize_allergen(" ".join(words[i : i + size]))
+            if norm in CANONICAL_ALLERGENS or norm in _ALLERGEN_GROUPS:
+                (groups if norm in _ALLERGEN_GROUPS else found).append(norm)
+                i += size
+                break
+        else:
+            if words[i] not in _ALLERGEN_PADDING:
+                unknown.append(words[i])
+            i += 1
+    if not found and not groups:
+        return [whole]
+    # In "cashew nuts" the general word adds nothing. Unknown words stay, so the user is told about them.
+    return (found or groups) + (["_".join(unknown)] if unknown else [])
 
 
 def normalize_allergens(items: Iterable[str] | None) -> list[str]:
@@ -214,10 +304,21 @@ def normalize_allergens(items: Iterable[str] | None) -> list[str]:
         return []
     seen: list[str] = []
     for item in items:
-        norm = normalize_allergen(str(item))
-        if norm and norm not in seen:
-            seen.append(norm)
+        for part in _ALLERGEN_SEPARATORS.split(str(item)):
+            for norm in _allergens_in_phrase(part):
+                for allergen in _ALLERGEN_GROUPS.get(norm, (norm,)):
+                    if allergen and allergen not in seen:
+                        seen.append(allergen)
     return seen
+
+
+def untracked_allergens(items: Iterable[str] | None) -> list[str]:
+    """Allergens the user avoids that the menu data has no tag for (e.g. sesame).
+
+    The firewall can only match these against dish names, so callers must tell the user
+    instead of implying they are protected.
+    """
+    return [a for a in normalize_allergens(items) if a not in CANONICAL_ALLERGENS]
 
 
 def is_dish_diet_compatible(user_diet: str, veg_type: str, jain_friendly: bool) -> tuple[bool, str | None]:
@@ -240,11 +341,94 @@ def is_dish_diet_compatible(user_diet: str, veg_type: str, jain_friendly: bool) 
     return True, None
 
 
-def find_allergen_conflicts(user_allergens: Iterable[str] | None, dish_allergens: Iterable[str] | None) -> list[str]:
-    """Return sorted canonical allergens present in both user's profile and the dish."""
+def find_allergen_conflicts(
+    user_allergens: Iterable[str] | None,
+    dish_allergens: Iterable[str] | None,
+    dish_name: str = "",
+) -> list[str]:
+    """Return sorted canonical allergens present in both user's profile and the dish.
+
+    `dish_name` lets untracked allergens ("fish", "mushroom") still block dishes named after them.
+    """
     banned = set(normalize_allergens(user_allergens))
-    present = set(normalize_allergens(dish_allergens))
-    return sorted(banned & present)
+    conflicts = banned & set(normalize_allergens(dish_allergens))
+    if dish_name:
+        name_tokens = set(tokenize_search(dish_name))
+        for allergen in banned.difference(CANONICAL_ALLERGENS):
+            words = tokenize_search(allergen.replace("_", " "))
+            if words and name_tokens.issuperset(words):
+                conflicts.add(allergen)
+    return sorted(conflicts)
+
+
+# ---------------------------------------------------------------------------
+# Search matching: word order, plurals, and common Indian-food spellings
+# ---------------------------------------------------------------------------
+
+_SPELLING_VARIANTS: dict[str, str] = {
+    "biriyani": "biryani",
+    "biriani": "biryani",
+    "briyani": "biryani",
+    "panneer": "paneer",
+    "panner": "paneer",
+    "paner": "paneer",
+    "panir": "paneer",
+    "dosai": "dosa",
+    "dosha": "dosa",
+    "idly": "idli",
+    "wada": "vada",
+    "vadai": "vada",
+    "parantha": "paratha",
+    "parotha": "paratha",
+    "chiken": "chicken",
+    "chhole": "chole",
+    "murgh": "chicken",
+    "murg": "chicken",
+    "anda": "egg",
+    "jhinga": "prawn",
+    "shrimp": "prawn",
+    "manchuria": "manchurian",
+    "szechuan": "schezwan",
+    "sichuan": "schezwan",
+}
+_SEARCH_STOPWORDS = frozenset({"a", "an", "the", "some", "and", "with", "of", "for", "from", "please", "dish", "food"})
+
+
+@lru_cache(maxsize=4096)
+def tokenize_search(text: str) -> tuple[str, ...]:
+    """Lowercase words with plurals and common spelling variants folded together."""
+    tokens: list[str] = []
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        if word in _SEARCH_STOPWORDS:
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        tokens.append(_SPELLING_VARIANTS.get(word, word))
+    return tuple(tokens)
+
+
+def _token_matches(needle: str, candidate: str) -> bool:
+    if needle == candidate:
+        return True
+    # Numbers identify a specific place ("Spice House 7" is not "Spice House 71").
+    if needle.isdigit() or candidate.isdigit():
+        return False
+    if len(needle) >= 3 and candidate.startswith(needle):
+        return True
+    return (
+        len(needle) >= 5
+        and len(candidate) >= 5
+        and SequenceMatcher(None, needle, candidate).ratio() >= 0.83
+    )
+
+
+def matches_search(query: str, text: str) -> bool:
+    """True when every meaningful word of `query` appears, in any order, in `text`."""
+    needles = tokenize_search(query)
+    if not needles:
+        return False
+    haystack = tokenize_search(text)
+    return all(any(_token_matches(n, h) for h in haystack) for n in needles)
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -297,6 +481,10 @@ def compute_pricing(subtotal: int) -> dict[str, int]:
         "total": sub + delivery_fee + tax,
         "free_delivery_threshold": FREE_DELIVERY_THRESHOLD,
     }
+
+
+def is_within_delivery_range(distance_km: float, max_km: float = MAX_DELIVERY_KM) -> bool:
+    return distance_km <= max_km
 
 
 def compute_cart_hash(

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, ShieldCheck } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { ConnectAssistant } from "@/components/ConnectAssistant";
 import { useAuth } from "@/components/AuthContext";
 import { ALLERGEN_OPTIONS, ApiError, CITIES, DIET_OPTIONS, apiFetch } from "@/lib/api";
 
@@ -109,7 +110,11 @@ export default function ProfilePage() {
               <label className="text-[12px] font-medium text-[var(--ink-muted)]">City</label>
               <select
                 value={city}
-                onChange={(e) => setCity(e.target.value)}
+                onChange={(e) => {
+                  setCity(e.target.value);
+                  // The saved address is in the old city, so ask for one in the new city.
+                  if (user) setAddress(e.target.value === user.city ? user.address : "");
+                }}
                 className="w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[14px] outline-none focus:border-[var(--accent)] focus:bg-white"
               >
                 {CITIES.map((c) => (
@@ -135,6 +140,10 @@ export default function ProfilePage() {
             <label className="text-[12px] font-medium text-[var(--ink-muted)]">Delivery address</label>
             <textarea
               rows={2}
+              required
+              minLength={5}
+              maxLength={300}
+              placeholder={`Flat, street and area in ${city}`}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               className="w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3.5 py-2.5 text-[14px] outline-none focus:border-[var(--accent)] focus:bg-white"
@@ -189,6 +198,13 @@ export default function ProfilePage() {
             </div>
           </div>
 
+          {user?.untracked_allergens && user.untracked_allergens.length > 0 && (
+            <p className="rounded-lg border border-[#b47412]/30 bg-[#fef6e7] px-3.5 py-2.5 text-[12.5px] text-[#7c4d07]">
+              Menus have no ingredient data for {user.untracked_allergens.join(", ").replaceAll("_", " ")}. We can only
+              block dishes named after it, so check with the kitchen before ordering.
+            </p>
+          )}
+
           <div className="flex items-center justify-between pt-2 border-t border-[var(--line)]">
             <span className="font-mono-tech text-[11px] text-[var(--ink-subtle)]">
               Orders &gt; ₹2,000 always ask twice.
@@ -203,6 +219,8 @@ export default function ProfilePage() {
             </button>
           </div>
         </form>
+
+        {user && <ConnectAssistant />}
       </div>
     </AppShell>
   );

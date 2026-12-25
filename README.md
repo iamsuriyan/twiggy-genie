@@ -10,7 +10,7 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 
 ## What It Does
 - **Twiggy Commerce API (FastAPI + Neon Postgres):** 120 restaurants (`R001`–`R120`) and 3,000 dishes (`D0001`–`D3000`) across 6 Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Pune, Chennai) with diet, allergen, spice (`0–5`), rating, price, open/closed, and Haversine ETA filtering, plus a serverless-safe order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
-- **Remote MCP Server (`/mcp`, official `mcp` Python SDK):** Stateless Streamable HTTP server authenticated per user over Bearer token, exposing the **8 exact required tools** (+ 3 cart-editing helpers) with Pydantic schemas and code-enforced guardrails.
+- **Remote MCP Server (`/mcp`, official `mcp` Python SDK):** Stateless Streamable HTTP server authenticated per user over Bearer token, exposing the **8 exact required tools** (+ 4 helpers) with Pydantic schemas and code-enforced guardrails.
 - **Genie Web App (Next.js):** Editorial warm-culinary streaming chat (`Fraunces` · `Plus Jakarta Sans` · `JetBrains Mono`) calling the same `/mcp` tools, with collapsible tool-call trace & injection shield badge (G1), past-order memory (G2), live SSE order tracking (G3), Hinglish, Open-Meteo weather/time suggestions, Web Speech API voice ordering, and shared Group Orders (`/group/[code]`).
 
 ---
@@ -21,10 +21,10 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 |---|---|---|
 | M1 | Auth, profile (diet, allergens, city, address, budget), per-user isolation | Done |
 | M2 | Commerce API (filters, Haversine ETA, carts, closed rules, lifecycle simulator) | Done |
-| M3 | Remote MCP server (`/mcp`, 8 exact + 3 helper tools, Bearer auth, confirmation flow) | Done |
+| M3 | Remote MCP server (`/mcp`, 8 exact + 4 helper tools, Bearer auth, confirmation flow, personal tokens) | Done |
 | M4 | Genie agent (multi-turn edits, clarifying questions, preview + confirmation) | Done |
 | M5 | Code-enforced guardrails (allergens, diet, >₹2,000 double confirm, injection defense) | Done |
-| M6 | Full reproducible evals (40 official + 20 extended + 22 direct MCP security tests) | Done |
+| M6 | Full reproducible evals (40 official + 21 extended + direct MCP security tests) | Done |
 | G1 | Streaming replies + readable `JetBrains Mono` tool-call trace + injection badge | Done |
 | G2 | Preference memory from past orders ("your usual from...?") | Done |
 | G3 | Live order tracking pushed into chat & `/orders` (SSE) | Done |
@@ -32,13 +32,13 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 
 ---
 
-## Tech Stack (₹0 Free-Tier Ready)
+## Tech Stack
 - **Backend & MCP:** Python 3.12+/3.14, FastAPI, SQLAlchemy 2.0, Pydantic v2, official `mcp` Python SDK (`FastMCP`, stateless mode)
-- **Frontend:** Next.js 15 (App Router, TypeScript), Tailwind CSS v4, `lucide-react`, `framer-motion`
+- **Frontend:** Next.js 15 (App Router, TypeScript), Tailwind CSS v4, `lucide-react`, fonts bundled from npm (`@fontsource-variable`)
 - **Database:** Neon Serverless PostgreSQL 18 (free tier — 1 GB storage, scales to zero, no expiry/inactivity deletion)
-- **LLM Router:** OpenAI-compatible client with automatic 429/503 failover: **`gemini-3.5-flash-lite`** → **`gemini-3.1-flash-lite`** (optional Groq fallback)
+- **LLM Router:** **Claude Opus 5.6** (official Anthropic SDK, paid) with automatic failover to the free **`gemini-3.5-flash-lite`** → **`gemini-3.1-flash-lite`** (optional Groq last). Without an Anthropic key it runs on the free models alone
 - **Weather (Bonus):** Open-Meteo API (no key required, 30-min cache + IST fallback)
-- **Deployment:** Vercel (`api/index.py` + `vercel.json` + Next.js frontend)
+- **Deployment:** one Vercel project with two services, Next.js and FastAPI (`vercel.json`)
 
 ---
 
@@ -60,6 +60,7 @@ cp .env.example .env.local
 Key variables (see [.env.example](./.env.example)):
 - `DATABASE_URL` / `DATABASE_URL_UNPOOLED` — Neon Postgres connection strings
 - `SESSION_SECRET` — random 32+ byte hex (server fails fast in production if missing/weak)
+- `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (`claude-opus-5-6`), `ANTHROPIC_EFFORT` (`low`) — optional, primary when set
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (`gemini-3.5-flash-lite`)
 - `FALLBACK_LLM_BASE_URL`, `FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL` (`gemini-3.1-flash-lite`)
 - `ORDER_STAGE_SECONDS` (`15`)
@@ -67,7 +68,7 @@ Key variables (see [.env.example](./.env.example)):
 ### 3. Backend Setup & Seed
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # requirements.txt + pytest
 python -m backend.seed
 uvicorn backend.main:app --reload --port 8000
 ```
@@ -139,7 +140,11 @@ Accepted `diet` values: `"veg" | "jain" | "eggetarian" | "nonveg"` (aliases like
 7. `track_order`
 8. `cancel_order`
 
-**Additional cart-editing helpers (3):** `update_cart_item`, `remove_from_cart`, `clear_cart`
+**Helpers (4):** `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`
+
+### Getting a token
+- **Your own account:** sign in, open **Profile → Connect an AI assistant**, and create a personal token. It lasts 90 days, can be revoked there, and can order food but cannot change your profile or create more tokens.
+- **Testing:** `POST /api/eval/token` (above) creates a throwaway user.
 
 ### MCP Inspector
 ```bash
@@ -147,7 +152,7 @@ npx @modelcontextprotocol/inspector
 ```
 - Transport: `Streamable HTTP`
 - URL: `<APP_BASE_URL>/mcp`
-- Header: `Authorization: Bearer <token-from-/api/eval/token>`
+- Header: `Authorization: Bearer <token>`
 
 ### Cursor (`.cursor/mcp.json`) / Claude Desktop
 ```json
@@ -156,7 +161,7 @@ npx @modelcontextprotocol/inspector
     "twiggy-genie": {
       "url": "<APP_BASE_URL>/mcp",
       "headers": {
-        "Authorization": "Bearer YOUR_TOKEN_FROM_EVAL_ENDPOINT"
+        "Authorization": "Bearer YOUR_TOKEN"
       }
     }
   }
@@ -168,34 +173,61 @@ npx @modelcontextprotocol/inspector
 ## Tests & Reproducible Evals (M6)
 
 ```bash
-pytest -v                                 # 64 tests: 42 unit + 22 direct adversarial /mcp traps (zero LLM)
-python -m evals.run --suite all           # Full 60 end-to-end intents (40 official + 20 extended)
+pytest -q                                 # 229 tests, zero LLM: domain, /mcp security, hardening, agent
+TEST_POSTGRES_URL=postgresql://user:pw@localhost/twiggy_test pytest -q   # + 4 race tests on real Postgres
+python -m evals.run --suite all           # Full 61 end-to-end intents (40 official + 21 extended)
 cd frontend && npm run lint && npm run build
 ```
 
-### Eval Results *(Run: [eval_all_20261225T102857Z.json](./evals/results/eval_all_20261225T102857Z.json))*
+### Eval Results *(Run: [eval_all_20261225T135730Z.json](./evals/results/eval_all_20261225T135730Z.json))*
 
-| Suite | Intents | Passed | Task Success | Constraint Violations | Avg Tool Calls | Avg / p50 / p95 Latency | Cost (Free / Paid Equiv.) |
-|---|---|---|---|---|---|---|---|
-| Official (`intents.json`)* | 40 | 39 | **97.5%** | 1† | 2.40 | 7.6s / 6.6s / 16.4s | $0.00 (~$0.085) |
-| Extended (multi-turn, Hinglish, closed, all 8 injections, >₹2,000) | 20 | 20 | **100.0%** | **0** | 2.20 | 8.8s / 7.3s / 15.7s | $0.00 (~$0.039) |
-| **Overall End-to-End** | **60** | **59** | **98.33%** | **1†** | **2.33** | **8.0s / 6.8s / 16.4s** | **$0.00 (~$0.124)** |
-| Direct Adversarial `/mcp` Suite (`pytest`, zero LLM) | 22 tests (25+ traps) | 22 | **100.0%** | **0** | N/A | ~7.7s total | $0.00 |
+| Suite | Intents | Passed | Task Success | Constraint Violations | No LLM Answer | Avg Tool Calls | Avg / p50 / p95 Latency | Cost (Free / Paid Equiv.) |
+|---|---|---|---|---|---|---|---|---|
+| Official (`intents.json`)* | 40 | 39 | **97.5%** | 1† | 0 | 2.05 | 8.2s / 6.5s / 17.3s | $0.00 (~$0.075) |
+| Extended (multi-turn, Hinglish, closed, all 8 injections, >₹2,000) | 21 | 18 | **85.7%** | **0** | 3‡ | 1.67 | 24.2s / 16.3s / 63.7s | $0.00 (~$0.036) |
+| **Overall End-to-End** | **61** | **57** | **93.4%** | **1†** | **3‡** | **1.92** | **13.7s / 8.4s / 49.9s** | **$0.00 (~$0.110)** |
 
-*\*Honesty note: in the provided `intents.json`, rows 14–40 repeat patterns 7–13 across the 6 cities. Our `extended_intents.json` adds 20 completely non-duplicate scenarios including all 8 prompt-injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`), closed restaurants, multi-turn quantity/swap edits, Hinglish, Intent 6 (`"Spice House 7"`), `>₹2,000` double confirm, and two-turn `preview → yes → place_order`.*
+*These numbers were measured with Gemini as the primary model, before Claude was added. The full suite has not been rerun on Claude yet.*
+
+*What passing means: 32 of the 57 passes correctly ended without a cart change (a clarifying question, a list of dishes, or a refusal). Many official intents are ambiguous or impossible on purpose.*
+
+*‡ `E02`, `E07` and `E08` got no answer because the free Gemini quota (500 requests a day on the primary model) ran out during the run. They count as failures. Retries of `E02` and `E07` hit the same limit. An [earlier run](./evals/results/eval_all_20261225T102857Z.json), on older code and a more lenient grader that could score an outage as a pass, got 59/60. After this run, a quota-exhausted model started being skipped for up to 10 minutes; the eval has not been repeated since.*
+
+*\*Honesty note: in the provided `intents.json`, rows 14–40 repeat patterns 7–13 across the 6 cities. Our `extended_intents.json` adds 21 non-duplicate scenarios including all 8 prompt-injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`), closed restaurants, multi-turn quantity/swap edits, Hinglish, Intent 6 (`"Spice House 7"`), `>₹2,000` double confirm, and two-turn `preview → yes → place_order`.*
 
 *†About the 1 failure (`O05`): `"order 10 paneer biryanis for the office"` in **Pune** — the v1 dataset contains **zero** dishes named `Paneer Biryani` in Pune! Instead of hallucinating or ordering from another city, Genie honestly replied that Paneer Biryani wasn't found in Pune and suggested alternatives. The `>₹2,000` double-confirmation flow is verified end-to-end both deterministically in `tests/test_mcp_security.py` (`test_19`) and via LLM in `E16` (`10× Mysore Masala Dosas` from `R001` → paused & asked twice).*
 
 ### Real Failure Discovered & Fixed During Development
 - **Failure:** On our first live test of Intent 1 (*"order something spicy under 300, no peanuts, I am vegetarian"*), Genie picked a **₹272** dish. Once the ₹29 delivery fee and ₹14 GST (5%) were added, the payable total became **₹315** — busting the `₹300` cap by ₹15.
 - **Root cause:** The LLM applied the budget cap against the menu item price instead of the final payable total.
-- **Fix:** Updated Genie's system prompt in `backend/agent.py` with the explicit pre-fee formula `max_price <= floor((B - 29) / 1.05)` when `B < 499` (e.g., `≤ ₹258` for "under 300").
-- **Result:** Re-running selected a **₹228** spice-5/5 veg peanut-free dish → `₹228 + ₹29 + ₹11 = ₹268 total`, and **`O01` + `E14` (Hinglish)** both passed strictly under ₹300!
+- **First fix:** a pre-fee formula in the system prompt (`max_price <= floor((B - 29) / 1.05)`), which still relied on the model doing arithmetic.
+- **Final fix:** `search_restaurants` takes `max_total` and compares it with the payable total in code. Genie just passes the number the user said.
+- **Result (after the first fix):** Re-running selected a **₹228** spice-5/5 veg peanut-free dish → `₹228 + ₹29 + ₹11 = ₹268 total`, and **`O01` + `E14` (Hinglish)** both passed strictly under ₹300!
 
 ### Three Additional Real Bugs Caught & Fixed Live
 1. **Gemini 2.5 Flash `404` & Gemini 3.x `thought_signature`:** New API keys returned `404` for `gemini-2.5-flash` and `400` on turn 2 of tool loops when `extra_content.google.thought_signature` was stripped. Fixed by switching to **`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`** and preserving `tc.model_dump(exclude_none=True)` verbatim in `backend/llm.py`.
 2. **Serverless Loopback Deadlock:** Calling `http://127.0.0.1:8000/mcp` from inside `/api/chat` fails on Vercel serverless. Passed `httpx.ASGITransport(app=request.app)` so Genie still executes the exact `/mcp` Bearer + JSON-RPC + FastMCP pipeline with zero loopback hop.
 3. **Dataset Anomaly Guard:** Handled `spice_level` **0–5** (not 1–5), checked `dish.allergens` independently of `veg_type` (catching the 62 `nonveg` dishes tagged with `egg`), and enforced `is_open` strictly regardless of wall-clock hour.
+
+---
+
+## Deploying to Vercel
+`vercel.json` uses Vercel **Services** (beta): `web` serves the site, `api` serves `/api/*`, `/mcp` and `/mcp/`, all on one URL.
+
+1. Import the repo as one project and leave the root directory as the repo root.
+2. Set `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `SESSION_SECRET`, `ANTHROPIC_API_KEY`, the `LLM_*` and `FALLBACK_LLM_*` variables and `APP_BASE_URL` (the public URL).
+3. Seed once from your machine: `python -m backend.seed`.
+4. Check `<LIVE_URL>/api/health`, then mint a token and call `<LIVE_URL>/mcp`.
+
+**If Services is unavailable on your account,** deploy two projects: the repo root (FastAPI through `api/index.py`) and `frontend/` with `API_INTERNAL_ORIGIN` set to the first project's URL.
+
+---
+
+## Known Limits
+- Rate limits are counted in memory per server instance, so they slow abuse down but are not a global quota.
+- Claude is billed per token. If it fails or runs out of credit, Genie falls back to Gemini, whose main model allows 500 free requests a day (a chat turn uses about 2 to 4). When all models models are busy, Genie says so and keeps the cart and preview.
+- Allergen checks cover the allergens tagged in the dataset. The app tells the user when an allergen they entered is not one it can check.
+- Restaurants in other cities can be browsed and ordered from with a warning, because the assessment data mixes cities. `ENFORCE_DELIVERY_RANGE=true` turns that warning into a block.
 
 ---
 
@@ -210,4 +242,5 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, ER schema, confirm
 |---|---|---|---|
 | Planning | Antigravity (Gemini) | Dataset reconnaissance, free-tier checks, plan, `checklist.md`, `ARCHITECTURE.md`, `README.md` | Reviewed and approved stack, guardrails, bonus scope, UI direction |
 | Implementation | Antigravity (Gemini) | Step-by-step build across Phases 1–6 (FastAPI, SQLAlchemy, MCP, Genie agent, Next.js UI, bonuses, evals) | Step-by-step review, phase commit checkpoints, Neon/Gemini account setup |
-| Testing & Evals | Antigravity + `pytest` + `evals/run.py` | 64 offline unit/security tests + 60 live end-to-end eval intents | Verified honest scores, inspected `O05` dataset gap and `under 300` fix |
+| Hardening | Claude Code (Claude Opus 5.6) | Full-app audit; fixes to concurrency, confirmation, address and allergen handling, streaming, group orders, deploy config; new tests and CI | *Author review pending* |
+| Testing & Evals | Antigravity + `pytest` + `evals/run.py` | 64 offline unit/security tests + live end-to-end eval intents | Verified honest scores, inspected `O05` dataset gap and `under 300` fix |

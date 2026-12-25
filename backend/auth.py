@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Iterable, Optional
 
 from fastapi import Depends, HTTPException, Request, Response, status
@@ -54,6 +55,31 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def _decoy_hash() -> str:
+    return hash_password(secrets.token_urlsafe(24))
+
+
+def verify_login(user: Optional[User], password: str) -> bool:
+    """Check a password, spending the same time whether or not the account exists."""
+    if user is None:
+        verify_password(password, _decoy_hash())
+        return False
+    return verify_password(password, user.password_hash)
+
+
+def sign_value(purpose: str, value: str) -> str:
+    """Keyed signature for small capability tokens (e.g. "you added this group item")."""
+    key = get_settings().session_secret.encode("utf-8")
+    return hmac.new(key, f"{purpose}:{value}".encode("utf-8"), hashlib.sha256).hexdigest()[:40]
+
+
+def verify_signed_value(purpose: str, value: str, signature: Optional[str]) -> bool:
+    return bool(signature) and hmac.compare_digest(
+        sign_value(purpose, value).encode("utf-8"), str(signature).encode("utf-8")
+    )
+
+
 def hash_token(raw_token: str) -> str:
     """Compute SHA-256 hex digest stored in DB (never store plaintext tokens)."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -100,8 +126,8 @@ def extract_bearer_token(authorization_header: Optional[str]) -> Optional[str]:
     return None
 
 
-def resolve_user_from_token(db: Session, raw_token: Optional[str]) -> Optional[User]:
-    """Look up active, non-expired, non-revoked token and return owning User."""
+def resolve_active_token(db: Session, raw_token: Optional[str]) -> Optional[ApiToken]:
+    """Return the token row if it exists and is neither expired nor revoked."""
     if not raw_token:
         return None
     token_hash = hash_token(raw_token)
@@ -110,7 +136,13 @@ def resolve_user_from_token(db: Session, raw_token: Optional[str]) -> Optional[U
         return None
     if row.expires_at is not None and datetime.now(timezone.utc) > ensure_utc(row.expires_at):
         return None
-    return db.get(User, row.user_id)
+    return row
+
+
+def resolve_user_from_token(db: Session, raw_token: Optional[str]) -> Optional[User]:
+    """Look up active, non-expired, non-revoked token and return owning User."""
+    row = resolve_active_token(db, raw_token)
+    return db.get(User, row.user_id) if row else None
 
 
 def extract_request_token(request: Request) -> Optional[str]:
@@ -134,6 +166,23 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
+def get_account_owner(
+    request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> User:
+    """Like `get_current_user`, but refuses personal MCP tokens.
+
+    A token pasted into a third-party assistant may order food. It must not be able to loosen
+    the diet and allergen rules that protect its owner, or mint more tokens.
+    """
+    row = resolve_active_token(db, extract_request_token(request))
+    if row is not None and row.kind == "mcp":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "SESSION_REQUIRED", "message": "Sign in to the Twiggy website to change account settings."},
+        )
+    return user
+
+
 def get_optional_user(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
     return resolve_user_from_token(db, extract_request_token(request))
 
@@ -145,7 +194,7 @@ def set_session_cookie(response: Response, raw_token: str) -> None:
         value=raw_token,
         httponly=True,
         samesite="lax",
-        secure=settings.is_production,
+        secure=settings.secure_cookies,
         max_age=settings.session_ttl_hours * 3600,
         path="/",
     )

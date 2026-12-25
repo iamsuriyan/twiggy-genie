@@ -21,6 +21,7 @@ export function LiveCartDrawer({
   busy?: boolean;
 }) {
   const empty = !cart || cart.empty || cart.items.length === 0;
+  const warnings = cart ? [...cart.budget_check.warnings, ...(cart.notices ?? [])] : [];
   const freeGap = cart ? Math.max(0, cart.pricing.free_delivery_threshold - cart.pricing.subtotal) : 499;
   const progressPct = cart
     ? Math.min(100, Math.round((cart.pricing.subtotal / cart.pricing.free_delivery_threshold) * 100))
@@ -115,6 +116,12 @@ export function LiveCartDrawer({
                       <p className="font-mono-tech text-[11px] text-[var(--ink-subtle)]">
                         ₹{item.unit_price} each
                       </p>
+                      {item.is_safe_for_user === false && (
+                        <p className="flex items-start gap-1 text-[11px] text-[var(--nonveg)] pt-0.5">
+                          <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                          <span>{item.blocked_reason} Remove it to check out.</span>
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -157,10 +164,10 @@ export function LiveCartDrawer({
               ))}
             </div>
 
-            {/* Budget warnings */}
-            {cart.budget_check.warnings.length > 0 && (
+            {/* Budget, delivery-range and allergen-data warnings */}
+            {warnings.length > 0 && (
               <div className="rounded-xl border border-[#b47412]/30 bg-[#fef6e7] p-3 space-y-1">
-                {cart.budget_check.warnings.map((w, i) => (
+                {warnings.map((w, i) => (
                   <p key={i} className="flex items-start gap-1.5 text-[11px] text-[#7c4d07]">
                     <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                     <span>{w}</span>

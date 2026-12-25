@@ -36,16 +36,19 @@ export function AppShell({
   const itemCount = cart?.items?.reduce((sum, i) => sum + i.quantity, 0) || 0;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg)] text-[var(--ink)]">
+    // Full-bleed pages fill the screen exactly and scroll inside themselves, never the page.
+    <div
+      className={`flex flex-col bg-[var(--bg)] text-[var(--ink)] ${fullBleed ? "h-dvh overflow-hidden" : "min-h-screen"}`}
+    >
       {/* Slim editorial top bar */}
-      <header className="sticky top-0 z-30 h-14 border-b border-[var(--line)] bg-[var(--bg)]/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 h-14 shrink-0 border-b border-[var(--line)] bg-[var(--bg)]/95 backdrop-blur-sm">
         <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-6">
             <Link href="/" className="flex items-center gap-2.5 group">
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-white shadow-xs transition-transform group-hover:scale-105">
                 <span className="font-display text-lg font-semibold leading-none">T</span>
               </span>
-              <div className="flex flex-col leading-none">
+              <div className="flex flex-col gap-1 leading-none">
                 <span className="font-display text-[17px] font-semibold tracking-tight text-[var(--ink)]">
                   Twiggy Genie
                 </span>
@@ -91,7 +94,7 @@ export function AppShell({
                   </span>
                   {user.allergens.length > 0 && (
                     <span className="rounded-full bg-[var(--nonveg-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--nonveg)]">
-                      no {user.allergens.join(", ")}
+                      no {user.allergens.join(", ").replaceAll("_", " ")}
                     </span>
                   )}
                 </div>
@@ -112,6 +115,7 @@ export function AppShell({
                     router.push("/login");
                   }}
                   title="Sign out"
+                  aria-label="Sign out"
                   className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--surface)] text-[var(--ink-muted)] hover:border-[var(--line-strong)] hover:text-[var(--ink)] transition-colors cursor-pointer"
                 >
                   <LogOut className="h-3.5 w-3.5" />
@@ -139,7 +143,7 @@ export function AppShell({
         </div>
       </header>
 
-      <main className={fullBleed ? "flex-1 flex flex-col" : "flex-1 mx-auto w-full max-w-[1320px] px-4 py-6 sm:px-6 sm:py-8"}>
+      <main className={fullBleed ? "flex-1 min-h-0 flex flex-col" : "flex-1 mx-auto w-full max-w-[1320px] px-4 py-6 sm:px-6 sm:py-8"}>
         {children}
       </main>
 

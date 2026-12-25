@@ -1,23 +1,40 @@
 "use client";
 
-import React, { useState } from "react";
-import { AlertTriangle, Check, Clock, MapPin, ShieldCheck } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { AlertTriangle, Check, Clock, MapPin, RefreshCw, ShieldCheck } from "lucide-react";
 import { FssaiDot } from "./DietaryBadge";
+import { serverNow } from "@/lib/api";
 import type { PreviewOrderData } from "@/lib/types";
 
 export function PreviewConfirmCard({
   preview,
   onConfirm,
+  onRefresh,
   busy = false,
   confirmed = false,
+  superseded = false,
 }: {
   preview: PreviewOrderData;
   onConfirm: (confirmationId: string, highValueConfirmed: boolean) => void;
+  /** Ask the server for a fresh preview of the current cart. */
+  onRefresh?: () => void;
   busy?: boolean;
   confirmed?: boolean;
+  /** A newer preview exists, so this one can no longer be ordered. */
+  superseded?: boolean;
 }) {
   const [hvAcknowledged, setHvAcknowledged] = useState(false);
+  const [expired, setExpired] = useState(() => Date.parse(preview.expires_at) <= serverNow());
   const needsSecond = preview.requires_high_value_confirm;
+  const warnings = [...preview.budget_check.warnings, ...(preview.notices ?? [])];
+
+  useEffect(() => {
+    const left = Date.parse(preview.expires_at) - serverNow();
+    setExpired(left <= 0);
+    if (left <= 0) return;
+    const timer = setTimeout(() => setExpired(true), left);
+    return () => clearTimeout(timer);
+  }, [preview.expires_at]);
 
   return (
     <div className="mt-3 max-w-[440px] receipt-shadow rounded-xl overflow-hidden border border-[var(--line)] bg-[var(--surface)]">
@@ -88,9 +105,9 @@ export function PreviewConfirmCard({
       </div>
 
       {/* Warnings */}
-      {preview.budget_check.warnings.length > 0 && (
+      {warnings.length > 0 && (
         <div className="mx-4 mb-3 rounded-lg border border-[#b47412]/30 bg-[#fef6e7] px-3 py-2 space-y-1">
-          {preview.budget_check.warnings.map((w, i) => (
+          {warnings.map((w, i) => (
             <div key={i} className="flex items-start gap-1.5 text-[11.5px] text-[#7c4d07]">
               <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <span>{w}</span>
@@ -106,6 +123,20 @@ export function PreviewConfirmCard({
             <Check className="h-4 w-4" />
             Order placed
           </div>
+        ) : superseded ? (
+          <p className="rounded-xl bg-[var(--surface-warm)] py-2.5 text-center text-[12.5px] text-[var(--ink-muted)]">
+            Replaced by a newer preview below
+          </p>
+        ) : expired ? (
+          <button
+            type="button"
+            disabled={busy || !onRefresh}
+            onClick={onRefresh}
+            className="w-full flex items-center justify-center gap-2 rounded-xl border border-[var(--line-strong)] bg-[var(--bg)] py-2.5 text-[13px] font-semibold text-[var(--ink)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Preview expired. Refresh it
+          </button>
         ) : (
           <>
             {needsSecond && (

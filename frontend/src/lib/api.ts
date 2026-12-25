@@ -11,39 +11,69 @@ export class ApiError extends Error {
   }
 }
 
+interface ValidationIssue {
+  loc?: (string | number)[];
+  msg?: string;
+}
+
+/** Read the error shapes the API uses: guardrail errors, HTTPException details, and 422 lists. */
+async function toApiError(res: Response, fallback: string): Promise<ApiError> {
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Not JSON (for example a proxy error page).
+  }
+  const detail = body?.detail;
+  if (Array.isArray(detail)) {
+    const issue = detail[0] as ValidationIssue | undefined;
+    const field = String(issue?.loc?.at(-1) ?? "input").replaceAll("_", " ");
+    return new ApiError(res.status, "VALIDATION_ERROR", `Check ${field}: ${issue?.msg ?? "invalid value"}.`);
+  }
+  const source = (detail && typeof detail === "object" ? detail : body) as {
+    code?: string;
+    message?: string;
+    details?: Record<string, unknown>;
+  } | null;
+  return new ApiError(
+    res.status,
+    source?.code || `HTTP_${res.status}`,
+    source?.message || fallback,
+    source?.details
+  );
+}
+
+let clockOffsetMs = 0;
+
+/** Current time by the server's clock, so a wrong device clock cannot make a fresh preview look expired. */
+export function serverNow(): number {
+  return Date.now() + clockOffsetMs;
+}
+
+async function request(path: string, init: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(path, { ...init, credentials: "include", cache: "no-store" });
+    const serverTime = Date.parse(res.headers.get("Date") ?? "");
+    if (!Number.isNaN(serverTime)) clockOffsetMs = serverTime - Date.now();
+    return res;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, "NETWORK", "Can't reach Twiggy. Check your connection and try again.");
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    let code = `HTTP_${res.status}`;
-    let message = `Request failed (${res.status})`;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const body = await res.json();
-      if (body?.detail && typeof body.detail === "object") {
-        code = body.detail.code || code;
-        message = body.detail.message || message;
-        details = body.detail.details;
-      } else if (body?.code || body?.message) {
-        code = body.code || code;
-        message = body.message || message;
-        details = body.details;
-      }
-    } catch {
-      // ignore non-JSON body
-    }
-    throw new ApiError(res.status, code, message, details);
-  }
+  const res = await request(path, { ...init, headers });
+  if (!res.ok) throw await toApiError(res, `Request failed (${res.status})`);
 
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -60,24 +90,13 @@ export async function streamPostSSE(
   onEvent: (ev: SSEEvent) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetch(path, {
+  const res = await request(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(body),
-    credentials: "include",
     signal,
   });
-
-  if (!res.ok || !res.body) {
-    let msg = `Chat stream failed (${res.status})`;
-    try {
-      const err = await res.json();
-      msg = err?.detail?.message || err?.message || msg;
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, "STREAM_ERROR", msg);
-  }
+  if (!res.ok || !res.body) throw await toApiError(res, `Chat stream failed (${res.status})`);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

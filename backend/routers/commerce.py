@@ -7,12 +7,13 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 import backend.commerce as commerce
 from backend.auth import get_current_user
-from backend.db import SessionLocal, get_db
+from backend.db import get_db, new_session
 from backend.models import User
 from backend.schemas import (
     AddToCartRequest,
@@ -33,6 +34,7 @@ def list_restaurants(
     cuisine: Optional[str] = None,
     veg_only: bool = False,
     max_price: Optional[int] = Query(default=None, ge=1),
+    max_total: Optional[int] = Query(default=None, ge=1),
     min_rating: Optional[float] = Query(default=None, ge=0, le=5),
     max_eta_minutes: Optional[int] = Query(default=None, ge=1),
     min_spice: Optional[int] = Query(default=None, ge=0, le=5),
@@ -52,6 +54,7 @@ def list_restaurants(
         cuisine=cuisine,
         veg_only=veg_only,
         max_price=max_price,
+        max_total=max_total,
         min_rating=min_rating,
         max_eta_minutes=max_eta_minutes,
         min_spice=min_spice,
@@ -186,25 +189,33 @@ def cancel_order_route(
 
 
 @router.get("/orders/{order_id}/stream")
-async def stream_order_status(
+def stream_order_status(
     order_id: str,
     request: Request,
     user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     """Server-Sent Events stream pushing order lifecycle updates (G3)."""
     user_id = user.id
+    commerce.track_order(db, user, order_id=order_id)  # 404 now, while we can still set a status code.
+    # The request-scoped session would otherwise pin a pooled connection for the whole stream.
+    db.close()
+
+    def load_snapshot() -> Optional[dict]:
+        with new_session() as session:
+            current_user = session.get(User, user_id)
+            return commerce.track_order(session, current_user, order_id=order_id) if current_user else None
 
     async def event_gen():
         last_status: Optional[str] = None
+        yield "retry: 2000\n\n"
         # Cap each SSE connection to ~50s so Vercel Hobby functions terminate cleanly and EventSource reconnects.
         for _ in range(25):
             if await request.is_disconnected():
                 break
-            with SessionLocal() as db:
-                current_user = db.get(User, user_id)
-                if current_user is None:
-                    break
-                snapshot = commerce.track_order(db, current_user, order_id=order_id)
+            snapshot = await run_in_threadpool(load_snapshot)
+            if snapshot is None:
+                break
             if snapshot["status"] != last_status:
                 last_status = snapshot["status"]
                 yield f"event: status\ndata: {json.dumps(snapshot)}\n\n"
@@ -219,7 +230,7 @@ async def stream_order_status(
         event_gen(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",  # no-transform: proxies must not gzip (and so buffer) SSE
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

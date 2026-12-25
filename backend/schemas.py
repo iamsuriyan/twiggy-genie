@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+MemberName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+AllergenList = Annotated[List[Annotated[str, Field(max_length=60)]], Field(max_length=30)]
 
 
 # ---------------------------------------------------------------------------
@@ -15,11 +19,11 @@ from pydantic import BaseModel, ConfigDict, Field
 class SignupRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
     password: str = Field(..., min_length=8, max_length=128)
-    name: str = Field(..., min_length=1, max_length=120)
+    name: Name
     city: str = Field(default="Bengaluru", min_length=2, max_length=64)
     address: Optional[str] = Field(default=None, max_length=300)
     diet: str = Field(default="veg")
-    allergens: List[str] = Field(default_factory=list)
+    allergens: AllergenList = Field(default_factory=list)
     default_budget: int = Field(default=500, ge=0, le=50000)
 
 
@@ -29,13 +33,13 @@ class LoginRequest(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    name: Optional[Name] = None
     city: Optional[str] = Field(default=None, min_length=2, max_length=64)
     address: Optional[str] = Field(default=None, min_length=3, max_length=300)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
     diet: Optional[str] = None
-    allergens: Optional[List[str]] = None
+    allergens: Optional[AllergenList] = None
     default_budget: Optional[int] = Field(default=None, ge=0, le=50000)
 
 
@@ -115,8 +119,8 @@ class GroupCreateRequest(BaseModel):
 
 
 class GroupAddItemRequest(BaseModel):
-    member_name: str = Field(..., min_length=1, max_length=80)
+    member_name: MemberName
     member_diet: str = Field(default="veg")
-    member_allergens: List[str] = Field(default_factory=list)
+    member_allergens: AllergenList = Field(default_factory=list)
     dish_id: str = Field(..., min_length=1, max_length=16)
     quantity: int = Field(default=1)

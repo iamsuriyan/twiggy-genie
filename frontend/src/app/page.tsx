@@ -22,7 +22,7 @@ import { PreviewConfirmCard } from "@/components/PreviewConfirmCard";
 import { SafeMessageText } from "@/components/SafeMessageText";
 import { ToolTrace } from "@/components/ToolTrace";
 import { VoiceButtons, speakText } from "@/components/VoiceControls";
-import { ApiError, apiFetch, streamPostSSE } from "@/lib/api";
+import { ApiError, apiFetch, isAbortError, streamPostSSE } from "@/lib/api";
 import type {
   CartState,
   ChatMessageItem,
@@ -31,6 +31,7 @@ import type {
   PreviewOrderData,
   ToolTraceEntry,
 } from "@/lib/types";
+import { isActiveOrder, useOrderStreams } from "@/lib/useOrderStreams";
 
 const QUICK_PROMPTS = [
   "Order something spicy under ₹300 that arrives in 35 min",
@@ -53,6 +54,7 @@ export default function GenieWorkspacePage() {
   const [sending, setSending] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [liveTrace, setLiveTrace] = useState<ToolTraceEntry[]>([]);
+  const [liveText, setLiveText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [confirmedIds, setConfirmedIds] = useState<Set<string>>(new Set());
@@ -66,8 +68,11 @@ export default function GenieWorkspacePage() {
   } | null>(null);
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
 
-  const endRef = useRef<HTMLDivElement>(null);
-  const sseRef = useRef<EventSource | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // The turn being streamed. Leaving the conversation aborts it, so its events cannot land in another.
+  const turnRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => turnRef.current?.abort(), []);
 
   useEffect(() => {
     if (!loading && !user) router.push("/login");
@@ -94,47 +99,29 @@ export default function GenieWorkspacePage() {
           .then((d) => setPrefs(d))
           .catch(() => {});
       });
-    apiFetch<{ orders: OrderRecord[] }>("/api/orders?limit=5")
+    apiFetch<{ orders: OrderRecord[] }>("/api/orders?limit=30")
       .then((d) => {
-        const running = d.orders.find(
-          (o) => o.status !== "DELIVERED" && o.status !== "CANCELLED"
-        );
+        const running = d.orders.find(isActiveOrder);
         if (running) setActiveOrder(running);
+        // Previews in reopened chats that already became orders must not offer to order again.
+        setConfirmedIds((prev) => new Set([...prev, ...d.orders.map((o) => o.confirmation_id)]));
       })
       .catch(() => {});
   }, [user]);
 
-  const activeOrderId = activeOrder?.order_id;
-  const activeOrderStatus = activeOrder?.status;
-
   // G3: Live SSE order tracking pushed directly into chat workspace
-  useEffect(() => {
-    if (!activeOrderId || activeOrderStatus === "DELIVERED" || activeOrderStatus === "CANCELLED") {
-      sseRef.current?.close();
-      return;
-    }
-    const es = new EventSource(`/api/orders/${activeOrderId}/stream`, {
-      withCredentials: true,
-    });
-    sseRef.current = es;
-    es.addEventListener("status", (ev) => {
-      try {
-        const snap = JSON.parse((ev as MessageEvent).data) as OrderRecord;
-        setActiveOrder(snap);
-      } catch {
-        // ignore
-      }
-    });
-    es.addEventListener("done", () => es.close());
-    es.onerror = () => {
-      es.close();
-    };
-    return () => es.close();
-  }, [activeOrderId, activeOrderStatus]);
+  useOrderStreams(activeOrder && isActiveOrder(activeOrder) ? [activeOrder.order_id] : [], setActiveOrder);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, liveTrace, sending, activeOrder]);
+    const box = scrollRef.current;
+    if (messages.length || sending) box?.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+  }, [messages, liveTrace, sending, activeOrder?.order_id]);
+
+  // Follow a reply as it is written, unless the reader has scrolled up.
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (box && liveText && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
+  }, [liveText]);
 
   const sendMessage = useCallback(
     async (text: string) => {
@@ -144,6 +131,9 @@ export default function GenieWorkspacePage() {
       setInput("");
       setSending(true);
       setLiveTrace([]);
+      setLiveText("");
+      const turn = new AbortController();
+      turnRef.current = turn;
 
       const userItem: ChatMessageItem = {
         id: `u-${Date.now()}`,
@@ -157,17 +147,24 @@ export default function GenieWorkspacePage() {
           "/api/chat",
           { message: trimmed, session_id: sessionId || undefined },
           ({ event, data }) => {
+            if (turn.signal.aborted) return;
             if (event === "session") {
               const payload = data as { session_id: string };
               setSessionId(payload.session_id);
             } else if (event === "trace") {
               setLiveTrace((prev) => [...prev, data as ToolTraceEntry]);
+            } else if (event === "token") {
+              setLiveText((prev) => prev + (data as { text: string }).text);
+            } else if (event === "token_reset") {
+              setLiveText("");
             } else if (event === "cart_updated") {
               const c = data as CartState;
               if (c.empty) refreshCart();
               else setCart(c);
             } else if (event === "order_placed") {
-              setActiveOrder(data as OrderRecord);
+              const order = data as OrderRecord;
+              setActiveOrder(order);
+              setConfirmedIds((prev) => new Set(prev).add(order.confirmation_id));
               refreshCart();
             } else if (event === "done") {
               const done = data as {
@@ -187,6 +184,7 @@ export default function GenieWorkspacePage() {
                 },
               ]);
               setLiveTrace([]);
+              setLiveText("");
               if (ttsEnabled && done.reply) speakText(done.reply);
               if (done.placed_order) setActiveOrder(done.placed_order);
               apiFetch<{ sessions: { id: string; title: string; updated_at: string }[] }>(
@@ -198,27 +196,50 @@ export default function GenieWorkspacePage() {
               const err = data as { message?: string };
               setError(err.message || "Genie encountered an error. Please try again.");
             }
-          }
+          },
+          turn.signal
         );
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : "Connection lost while streaming.");
+        if (isAbortError(err)) return;
+        setError(err instanceof ApiError ? err.message : "Connection lost. Check your cart before sending that again.");
+        refreshCart();
       } finally {
-        setSending(false);
-        setLiveTrace([]);
+        // A newer turn may already own this state.
+        if (turnRef.current === turn) {
+          turnRef.current = null;
+          setSending(false);
+          setLiveTrace([]);
+          setLiveText("");
+        }
       }
     },
     [sending, sessionId, setCart, refreshCart, ttsEnabled]
   );
 
+  function leaveTurn() {
+    turnRef.current?.abort();
+    turnRef.current = null;
+    setSending(false);
+    setLiveTrace([]);
+    setLiveText("");
+  }
+
   async function loadSession(id: string) {
+    leaveTurn();
     setError(null);
-    const data = await apiFetch<{ messages: ChatMessageItem[] }>(`/api/chat/sessions/${id}`);
-    setSessionId(id);
-    setMessages(data.messages);
-    setHistoryOpen(false);
+    try {
+      const data = await apiFetch<{ messages: ChatMessageItem[] }>(`/api/chat/sessions/${id}`);
+      leaveTurn(); // A message may have been sent while this chat was loading.
+      setSessionId(id);
+      setMessages(data.messages);
+      setHistoryOpen(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not open that chat.");
+    }
   }
 
   function startNewChat() {
+    leaveTurn();
     setSessionId(null);
     setMessages([]);
     setError(null);
@@ -248,6 +269,12 @@ export default function GenieWorkspacePage() {
         },
       ]);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "CONFIRMATION_ALREADY_USED" && err.details?.order_id) {
+        // The first tap went through even though its response was lost.
+        setConfirmedIds((prev) => new Set(prev).add(confirmationId));
+        await refreshCart();
+        return;
+      }
       setError(err instanceof ApiError ? err.message : "Could not place order.");
     } finally {
       setBusyAction(false);
@@ -274,6 +301,8 @@ export default function GenieWorkspacePage() {
     try {
       const updated = await apiFetch<CartState>(`/api/cart/items/${dishId}`, { method: "DELETE" });
       setCart(updated);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not remove that dish.");
     } finally {
       setBusyAction(false);
     }
@@ -284,6 +313,8 @@ export default function GenieWorkspacePage() {
     try {
       const updated = await apiFetch<CartState>("/api/cart", { method: "DELETE" });
       setCart(updated);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not clear the cart.");
     } finally {
       setBusyAction(false);
     }
@@ -334,11 +365,12 @@ export default function GenieWorkspacePage() {
     );
   }
 
+  const latestPreviewId = messages.findLast((m) => m.preview_data)?.preview_data?.confirmation_id;
   const cartCount = cart?.items?.reduce((s, i) => s + i.quantity, 0) || 0;
 
   return (
     <AppShell fullBleed>
-      <div className="flex-1 grid lg:grid-cols-[1fr_360px] h-[calc(100vh-3.5rem)] max-h-[calc(100vh-3.5rem)] relative">
+      <div className="flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)] lg:grid-cols-[1fr_360px] relative">
         {/* Main Genie Chat Column */}
         <section className="flex flex-col min-w-0 h-full">
           {/* Sub-bar */}
@@ -403,7 +435,7 @@ export default function GenieWorkspacePage() {
           )}
 
           {/* Message stream */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+          <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-6">
             <div className="mx-auto max-w-[760px] space-y-5">
               {messages.length === 0 && (
                 <div className="pt-6 sm:pt-12 space-y-6">
@@ -418,7 +450,7 @@ export default function GenieWorkspacePage() {
                       Ask in English or Hinglish. I filter by your{" "}
                       <strong className="font-medium text-[var(--ink)]">{user.diet}</strong> diet
                       {user.allergens.length > 0
-                        ? `, block ${user.allergens.join(", ")} in code,`
+                        ? `, block ${user.allergens.join(", ").replaceAll("_", " ")} in code,`
                         : ","}{" "}
                       and always preview your bill before ordering.
                     </p>
@@ -515,8 +547,10 @@ export default function GenieWorkspacePage() {
                         <PreviewConfirmCard
                           preview={m.preview_data}
                           onConfirm={handleConfirmOrder}
+                          onRefresh={handleManualPreview}
                           busy={busyAction}
                           confirmed={confirmedIds.has(m.preview_data.confirmation_id)}
+                          superseded={m.preview_data.confirmation_id !== latestPreviewId}
                         />
                       )}
                     </div>
@@ -524,8 +558,15 @@ export default function GenieWorkspacePage() {
                 </div>
               ))}
 
+              {/* Reply text as it is written */}
+              {sending && liveText && (
+                <div className="max-w-[92%] sm:max-w-[86%] card-surface rounded-2xl rounded-tl-sm px-4 py-3" aria-live="polite">
+                  <SafeMessageText text={liveText} />
+                </div>
+              )}
+
               {/* Streaming live tool-call indicator */}
-              {sending && (
+              {sending && !liveText && (
                 <div className="max-w-[86%] space-y-2">
                   <div className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-[12.5px] text-[var(--ink-muted)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
@@ -572,7 +613,6 @@ export default function GenieWorkspacePage() {
                 </div>
               )}
 
-              <div ref={endRef} />
             </div>
           </div>
 
@@ -632,6 +672,7 @@ export default function GenieWorkspacePage() {
               <button
                 type="button"
                 onClick={() => setCartSheetOpen(false)}
+                aria-label="Close cart"
                 className="absolute right-3 top-3.5 z-10 rounded-full p-1.5 hover:bg-[var(--surface-warm)]"
               >
                 <X className="h-4 w-4" />
