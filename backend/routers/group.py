@@ -14,11 +14,12 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.auth import get_current_user, get_optional_user
+from backend.auth import get_current_user, get_optional_user, sign_value, verify_signed_value
+from backend.commerce import assert_deliverable, delivery_check
 from backend.config import get_settings
 from backend.db import get_db
 from backend.domain import (
@@ -49,11 +50,19 @@ from backend.models import (
     Restaurant,
     User,
 )
+from backend.rate_limit import client_ip, limiter
 from backend.schemas import GroupAddItemRequest, GroupCreateRequest, PlaceOrderRequest
 
 router = APIRouter(prefix="/api/group", tags=["group"])
 
 _CODE_ALPHABET = string.ascii_uppercase + string.digits
+_ITEM_TOKEN_PURPOSE = "group-item"
+MAX_GROUP_LINES = 60
+
+
+def _delivery(rest: Restaurant, host: User) -> dict[str, Any]:
+    eta = compute_eta(0, host.lat, host.lng, rest.lat, rest.lng)
+    return delivery_check(float(eta["distance_km"]), rest, host)
 
 
 def _new_code(db: Session) -> str:
@@ -64,7 +73,39 @@ def _new_code(db: Session) -> str:
     return secrets.token_hex(4).upper()
 
 
-def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
+def _load_group(db: Session, code: str, *, lock: bool = False) -> GroupOrder:
+    """Fetch a group by code. Writers lock the row so edits cannot interleave with checkout."""
+    stmt = select(GroupOrder).where(GroupOrder.code == code.strip().upper())
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    group = db.scalar(stmt)
+    if group is None:
+        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
+    return group
+
+
+def _assert_group_open(group: GroupOrder) -> None:
+    if group.status != "OPEN":
+        raise GuardrailError(code="GROUP_CLOSED", message="This group order has already been placed.", http_status=409)
+    if datetime.now(timezone.utc) > ensure_utc(group.expires_at):
+        raise GuardrailError(
+            code="GROUP_EXPIRED",
+            message="This group order has expired. Ask the host to start a new one.",
+            http_status=409,
+        )
+
+
+def _assert_host(group: GroupOrder, user: User) -> None:
+    if group.host_user_id != user.id:
+        raise HTTPException(
+            status_code=403, detail={"code": "HOST_ONLY", "message": "Only the host can check out this group order."}
+        )
+
+
+def _serialize_group(db: Session, group: GroupOrder, viewer: Optional[User] = None) -> dict[str, Any]:
+    """Public view of a group. Anyone with the link can read it, so it carries no account ids,
+    and only the host and the person concerned see a member's allergens (health information)."""
+    is_host = viewer is not None and viewer.id == group.host_user_id
     rest = db.get(Restaurant, group.restaurant_id)
     host = db.get(User, group.host_user_id)
     dishes = db.scalars(
@@ -80,7 +121,7 @@ def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
     line_items: list[dict[str, Any]] = []
     by_member: dict[str, int] = defaultdict(int)
     subtotal = 0
-    max_prep = 18
+    max_prep = 0
 
     for it in items:
         d = dish_map.get(it.dish_id)
@@ -95,7 +136,12 @@ def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
                 "id": it.id,
                 "member_name": it.member_name,
                 "member_diet": it.member_diet,
-                "member_allergens": list(it.member_allergens or []),
+                "member_allergens": (
+                    list(it.member_allergens or [])
+                    if is_host or (viewer is not None and it.user_id == viewer.id)
+                    else None
+                ),
+                "can_remove": is_host or (viewer is not None and it.user_id == viewer.id),
                 "dish_id": d.id,
                 "dish_name": d.name,
                 "veg_type": d.veg_type,
@@ -107,6 +153,7 @@ def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
         )
 
     pricing = compute_pricing(subtotal)
+    max_prep = max_prep or 18  # Nothing added yet: show a typical kitchen time.
     eta = (
         compute_eta(max_prep, host.lat, host.lng, rest.lat, rest.lng)
         if host and rest
@@ -117,10 +164,10 @@ def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
     return {
         "code": group.code,
         "status": "EXPIRED" if (group.status == "OPEN" and is_expired) else group.status,
-        "host_user_id": group.host_user_id,
+        "is_host": is_host,
         "host_name": host.name if host else "Host",
         "order_id": group.order_id,
-        "expires_at": group.expires_at.isoformat(),
+        "expires_at": ensure_utc(group.expires_at).isoformat(),
         "restaurant": (
             {
                 "id": rest.id,
@@ -156,7 +203,8 @@ def _serialize_group(db: Session, group: GroupOrder) -> dict[str, Any]:
     }
 
 
-def _aggregated_hash_items(db: Session, group_code: str) -> tuple[list[dict[str, Any]], int]:
+def _aggregated_hash_items(db: Session, group_code: str) -> tuple[list[dict[str, Any]], int, int]:
+    """Return (cart-hash items, subtotal, longest prep time) across every member."""
     rows = db.execute(
         select(GroupOrderItem, Dish)
         .join(Dish, GroupOrderItem.dish_id == Dish.id)
@@ -164,15 +212,17 @@ def _aggregated_hash_items(db: Session, group_code: str) -> tuple[list[dict[str,
     ).all()
     qty_by_dish: dict[str, tuple[int, int]] = {}
     subtotal = 0
+    max_prep = 0
     for gi, d in rows:
         subtotal += d.price * gi.quantity
+        max_prep = max(max_prep, d.prep_minutes)
         prev_q, _ = qty_by_dish.get(d.id, (0, d.price))
         qty_by_dish[d.id] = (prev_q + gi.quantity, d.price)
     hash_items = [
         {"dish_id": did, "quantity": q, "unit_price": price}
         for did, (q, price) in sorted(qty_by_dish.items())
     ]
-    return hash_items, subtotal
+    return hash_items, subtotal, max_prep
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -186,6 +236,7 @@ def create_group_order(
     if rest is None:
         raise GuardrailError(code="RESTAURANT_NOT_FOUND", message=f"Restaurant '{rid}' not found.", http_status=404)
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
+    assert_deliverable(_delivery(rest, user))
 
     code = _new_code(db)
     group = GroupOrder(
@@ -198,29 +249,35 @@ def create_group_order(
     db.add(group)
     db.commit()
     db.refresh(group)
-    return _serialize_group(db, group)
+    return _serialize_group(db, group, user)
 
 
 @router.get("/{code}")
-def get_group_order(code: str, db: Session = Depends(get_db)):
-    group = db.get(GroupOrder, code.strip().upper())
-    if group is None:
-        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
-    return _serialize_group(db, group)
+def get_group_order(
+    code: str,
+    request: Request,
+    viewer: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    # Codes are the only secret protecting a group, so make guessing them slow.
+    limiter.check(f"group:{client_ip(request)}", get_settings().rate_limit_group_rpm)
+    return _serialize_group(db, _load_group(db, code), viewer)
 
 
 @router.post("/{code}/items")
 def add_group_item(
     code: str,
     payload: GroupAddItemRequest,
+    request: Request,
     user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    group = db.get(GroupOrder, code.strip().upper())
-    if group is None:
-        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
-    if group.status != "OPEN" or datetime.now(timezone.utc) > ensure_utc(group.expires_at):
-        raise GuardrailError(code="GROUP_CLOSED", message="This group order is no longer accepting items.", http_status=409)
+    limiter.check(f"group:{client_ip(request)}", get_settings().rate_limit_group_rpm)
+    group = _load_group(db, code, lock=True)
+    _assert_group_open(group)
+    lines = db.scalar(select(func.count()).select_from(GroupOrderItem).where(GroupOrderItem.group_code == group.code))
+    if (lines or 0) >= MAX_GROUP_LINES:
+        raise GuardrailError(code="GROUP_FULL", message="This group order has reached its item limit.", http_status=409)
 
     qty = validate_quantity(payload.quantity, max_qty=20)
     did = payload.dish_id.strip().upper()
@@ -236,17 +293,23 @@ def add_group_item(
     assert rest is not None
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
 
-    member_diet = normalize_diet(payload.member_diet)
+    try:
+        member_diet = normalize_diet(payload.member_diet)
+    except ValueError as exc:
+        raise GuardrailError(code="INVALID_DIET", message=str(exc), http_status=422) from exc
     member_allergens = normalize_allergens(payload.member_allergens)
 
     # Enforce THAT friend's own dietary & allergen guardrails!
-    dishes_all = db.scalars(select(Dish).where(Dish.restaurant_id == rest.id, Dish.id != dish.id)).all()
-    alts = [
-        {"dish_id": d.id, "name": d.name, "price": d.price}
-        for d in dishes_all
-        if is_dish_diet_compatible(member_diet, d.veg_type, d.jain_friendly)[0]
-        and not find_allergen_conflicts(member_allergens, d.allergens)
-    ][:3]
+    def alternatives() -> list[dict[str, Any]]:
+        candidates = db.scalars(
+            select(Dish).where(Dish.restaurant_id == rest.id, Dish.id != dish.id).order_by(Dish.rating.desc())
+        )
+        return [
+            {"dish_id": d.id, "name": d.name, "price": d.price}
+            for d in candidates
+            if is_dish_diet_compatible(member_diet, d.veg_type, d.jain_friendly)[0]
+            and not find_allergen_conflicts(member_allergens, d.allergens, d.name)
+        ][:3]
 
     assert_dish_safe_for_profile(
         user_diet=member_diet,
@@ -256,38 +319,55 @@ def add_group_item(
         veg_type=dish.veg_type,
         jain_friendly=dish.jain_friendly,
         dish_allergens=dish.allergens,
-        safe_alternatives=alts,
+        safe_alternatives=alternatives,
     )
 
-    db.add(
-        GroupOrderItem(
-            group_code=group.code,
-            user_id=user.id if user else None,
-            member_name=payload.member_name.strip()[:80],
-            member_diet=member_diet,
-            member_allergens=member_allergens,
-            dish_id=dish.id,
-            quantity=qty,
-        )
+    item = GroupOrderItem(
+        group_code=group.code,
+        user_id=user.id if user else None,
+        member_name=payload.member_name,
+        member_diet=member_diet,
+        member_allergens=member_allergens,
+        dish_id=dish.id,
+        quantity=qty,
     )
+    db.add(item)
     db.commit()
-    return _serialize_group(db, group)
+    return {
+        **_serialize_group(db, group, user),
+        # Friends join without an account, so this is how they later prove the item is theirs.
+        "added_item": {"id": item.id, "token": sign_value(_ITEM_TOKEN_PURPOSE, item.id)},
+    }
 
 
 @router.delete("/{code}/items/{item_id}")
-def delete_group_item(code: str, item_id: str, db: Session = Depends(get_db)):
-    group = db.get(GroupOrder, code.strip().upper())
-    if group is None:
-        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
-    if group.status != "OPEN":
-        raise GuardrailError(code="GROUP_CLOSED", message="This group order is already closed.", http_status=409)
+def delete_group_item(
+    code: str,
+    item_id: str,
+    x_item_token: Optional[str] = Header(default=None),
+    user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    """Remove an item: allowed for the host, the signed-in member who added it, or its item token."""
+    group = _load_group(db, code, lock=True)
+    _assert_group_open(group)
     item = db.scalar(
         select(GroupOrderItem).where(GroupOrderItem.id == item_id, GroupOrderItem.group_code == group.code)
     )
-    if item:
+    if item is not None:
+        allowed = (
+            (user is not None and user.id in (group.host_user_id, item.user_id))
+            or verify_signed_value(_ITEM_TOKEN_PURPOSE, item.id, x_item_token)
+        )
+        if not allowed:
+            raise GuardrailError(
+                code="NOT_YOUR_ITEM",
+                message="Only the host or the person who added this item can remove it.",
+                http_status=403,
+            )
         db.delete(item)
         db.commit()
-    return _serialize_group(db, group)
+    return _serialize_group(db, group, user)
 
 
 @router.post("/{code}/preview")
@@ -297,24 +377,22 @@ def preview_group_order(
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    group = db.get(GroupOrder, code.strip().upper())
-    if group is None:
-        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
-    if group.host_user_id != user.id:
-        raise HTTPException(status_code=403, detail={"code": "HOST_ONLY", "message": "Only the host can finalize this group order."})
-    if group.status != "OPEN":
-        raise GuardrailError(code="GROUP_CLOSED", message="Group order is already placed or expired.", http_status=409)
+    group = _load_group(db, code)
+    _assert_host(group, user)
+    _assert_group_open(group)
 
     rest = db.get(Restaurant, group.restaurant_id)
     assert rest is not None
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
 
-    hash_items, subtotal = _aggregated_hash_items(db, group.code)
+    hash_items, subtotal, max_prep = _aggregated_hash_items(db, group.code)
     if not hash_items:
         raise GuardrailError(code="EMPTY_CART", message="No items in this group order yet.", http_status=400)
 
     pricing = compute_pricing(subtotal)
-    eta = compute_eta(20, user.lat, user.lng, rest.lat, rest.lng)
+    eta = compute_eta(max_prep, user.lat, user.lng, rest.lat, rest.lng)
+    delivery = _delivery(rest, user)
+    assert_deliverable(delivery)
     cart_hash = compute_cart_hash(user.id, rest.id, user.address, hash_items, pricing["total"])
     budget_check = evaluate_budget(pricing["total"], None, settings.high_value_threshold)
     now = datetime.now(timezone.utc)
@@ -346,6 +424,7 @@ def preview_group_order(
         "delivery_address": user.address,
         "requires_high_value_confirm": bool(budget_check["requires_high_value_confirm"]),
         "budget_check": budget_check,
+        "notices": [delivery["warning"]] if delivery["warning"] else [],
     }
 
 
@@ -356,28 +435,33 @@ def place_group_order(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    group = db.get(GroupOrder, code.strip().upper())
-    if group is None:
-        raise HTTPException(status_code=404, detail={"code": "GROUP_NOT_FOUND", "message": "Group order not found."})
-    if group.host_user_id != user.id:
-        raise HTTPException(status_code=403, detail={"code": "HOST_ONLY", "message": "Only the host can place this group order."})
-    if group.status != "OPEN":
-        raise GuardrailError(code="GROUP_CLOSED", message="Group order is already placed or expired.", http_status=409)
+    group = _load_group(db, code, lock=True)
+    _assert_host(group, user)
+    _assert_group_open(group)
 
     rest = db.get(Restaurant, group.restaurant_id)
     assert rest is not None
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
 
-    hash_items, subtotal = _aggregated_hash_items(db, group.code)
+    hash_items, subtotal, _ = _aggregated_hash_items(db, group.code)
+    if not hash_items:
+        raise GuardrailError(code="EMPTY_CART", message="No items in this group order yet.", http_status=400)
     pricing = compute_pricing(subtotal)
+    assert_deliverable(_delivery(rest, user))
     current_hash = compute_cart_hash(user.id, rest.id, user.address, hash_items, pricing["total"])
 
-    cfm = db.get(OrderConfirmation, payload.confirmation_id.strip())
+    cfm = db.scalar(
+        select(OrderConfirmation)
+        .where(OrderConfirmation.id == payload.confirmation_id.strip())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     assert_confirmation_valid(
         confirmation=cfm,
         caller_user_id=user.id,
         current_cart_hash=current_hash,
         high_value_confirmed=payload.high_value_confirmed,
+        high_value_threshold=get_settings().high_value_threshold,
     )
 
     now = datetime.now(timezone.utc)
@@ -403,13 +487,15 @@ def place_group_order(
     db.add(order)
     db.flush()
 
+    names = {
+        d.id: d.name for d in db.scalars(select(Dish).where(Dish.id.in_([hi["dish_id"] for hi in hash_items])))
+    }
     for hi in hash_items:
-        d = db.get(Dish, hi["dish_id"])
         db.add(
             OrderItem(
                 order_id=order_id,
                 dish_id=hi["dish_id"],
-                dish_name_snapshot=d.name if d else hi["dish_id"],
+                dish_name_snapshot=names.get(hi["dish_id"], hi["dish_id"]),
                 unit_price_snapshot=hi["unit_price"],
                 quantity=hi["quantity"],
             )

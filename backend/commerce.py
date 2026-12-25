@@ -8,29 +8,38 @@ are enforced here in code and database transactions.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.config import get_settings
 from backend.domain import (
+    can_cancel_status,
     compute_cart_hash,
     compute_eta,
     compute_order_status,
     compute_pricing,
+    ensure_utc,
     find_allergen_conflicts,
     is_dish_diet_compatible,
+    is_within_delivery_range,
+    matches_search,
     normalize_allergens,
     normalize_city,
     status_timeline,
+    untracked_allergens,
 )
 from backend.guardrails import (
     MAX_CART_ITEM_QUANTITY,
     GuardrailError,
+    assert_address_not_from_catalog,
     assert_confirmation_valid,
     assert_dish_safe_for_profile,
     assert_order_cancellable,
@@ -51,9 +60,27 @@ from backend.models import (
 )
 
 
-def _serialize_dish(dish: Dish, user: User) -> dict[str, Any]:
+logger = logging.getLogger("twiggy.commerce")
+
+
+def _dish_safety(user: User, dish: Dish) -> tuple[bool, list[str], Optional[str]]:
+    """Return (diet_ok, allergen_conflicts, human-readable reason when blocked)."""
     diet_ok, diet_reason = is_dish_diet_compatible(user.diet, dish.veg_type, dish.jain_friendly)
-    allergen_conflicts = find_allergen_conflicts(user.allergens, dish.allergens)
+    conflicts = find_allergen_conflicts(user.allergens, dish.allergens, dish.name)
+    if not diet_ok:
+        return False, conflicts, diet_reason
+    if conflicts:
+        return True, conflicts, f"Contains avoided allergen(s): {', '.join(conflicts)}."
+    return True, [], None
+
+
+def _is_safe(user: User, dish: Dish) -> bool:
+    diet_ok, conflicts, _ = _dish_safety(user, dish)
+    return diet_ok and not conflicts
+
+
+def _serialize_dish(dish: Dish, user: User) -> dict[str, Any]:
+    diet_ok, conflicts, reason = _dish_safety(user, dish)
     return {
         "id": dish.id,
         "restaurant_id": dish.restaurant_id,
@@ -66,13 +93,9 @@ def _serialize_dish(dish: Dish, user: User) -> dict[str, Any]:
         "prep_minutes": dish.prep_minutes,
         "rating": dish.rating,
         "diet_compatible": diet_ok,
-        "allergen_conflicts": allergen_conflicts,
-        "is_safe_for_user": diet_ok and not allergen_conflicts,
-        "blocked_reason": (
-            diet_reason
-            if not diet_ok
-            else (f"Contains avoided allergen(s): {', '.join(allergen_conflicts)}." if allergen_conflicts else None)
-        ),
+        "allergen_conflicts": conflicts,
+        "is_safe_for_user": reason is None,
+        "blocked_reason": reason,
     }
 
 
@@ -87,32 +110,66 @@ def _safe_alternatives(
         select(Dish)
         .where(Dish.restaurant_id == restaurant_id, Dish.id != exclude_dish_id)
         .order_by(Dish.rating.desc(), Dish.price.asc())
-    ).all()
+    )
     alts: list[dict[str, Any]] = []
     for d in dishes:
-        diet_ok, _ = is_dish_diet_compatible(user.diet, d.veg_type, d.jain_friendly)
-        if diet_ok and not find_allergen_conflicts(user.allergens, d.allergens):
-            alts.append(
-                {
-                    "dish_id": d.id,
-                    "name": d.name,
-                    "price": d.price,
-                    "veg_type": d.veg_type,
-                    "spice_level": d.spice_level,
-                    "rating": d.rating,
-                }
-            )
-            if len(alts) >= limit:
-                break
+        if not _is_safe(user, d):
+            continue
+        alts.append(
+            {
+                "dish_id": d.id,
+                "name": d.name,
+                "price": d.price,
+                "veg_type": d.veg_type,
+                "spice_level": d.spice_level,
+                "rating": d.rating,
+            }
+        )
+        if len(alts) >= limit:
+            break
     return alts
 
 
-def _get_or_create_cart(db: Session, user_id: str) -> Cart:
-    cart = db.scalar(select(Cart).where(Cart.user_id == user_id))
+def _assert_dish_safe(db: Session, user: User, dish: Dish) -> None:
+    lookup: Callable[[], list[dict[str, Any]]] = lambda: _safe_alternatives(db, user, dish.restaurant_id, dish.id)
+    assert_dish_safe_for_profile(
+        user_diet=user.diet,
+        user_allergens=user.allergens,
+        dish_id=dish.id,
+        dish_name=dish.name,
+        veg_type=dish.veg_type,
+        jain_friendly=dish.jain_friendly,
+        dish_allergens=dish.allergens,
+        safe_alternatives=lookup,
+    )
+
+
+def _find_cart(db: Session, user_id: str) -> Optional[Cart]:
+    return db.scalar(select(Cart).where(Cart.user_id == user_id))
+
+
+def _lock_cart(db: Session, user_id: str) -> Cart:
+    """Return the user's cart row locked for this transaction, creating it if needed.
+
+    Every cart write and `place_order` take this lock, so two confirmations for the same cart
+    cannot both be placed and an item cannot be added while its cart is being checked out.
+    (SQLite ignores FOR UPDATE; it already serializes writers.)
+    """
+    locked = (
+        select(Cart)
+        .where(Cart.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    cart = db.scalar(locked)
     if cart is None:
-        cart = Cart(user_id=user_id, restaurant_id=None)
-        db.add(cart)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.add(Cart(user_id=user_id, restaurant_id=None))
+        except IntegrityError:
+            pass  # A concurrent first request created it.
+        cart = db.scalar(locked)
+    assert cart is not None
     return cart
 
 
@@ -122,8 +179,43 @@ def _cart_items_with_dishes(db: Session, cart: Cart) -> list[tuple[CartItem, Dis
         .join(Dish, CartItem.dish_id == Dish.id)
         .where(CartItem.cart_id == cart.id)
         .order_by(Dish.id.asc())
+        .execution_options(populate_existing=True)
     ).all()
     return [(ci, d) for ci, d in rows]
+
+
+def delivery_check(distance_km: float, restaurant: Restaurant, user: User) -> dict[str, Any]:
+    max_km = get_settings().max_delivery_km
+    in_range = is_within_delivery_range(distance_km, max_km)
+    return {
+        "in_range": in_range,
+        "distance_km": distance_km,
+        "max_km": max_km,
+        "warning": (
+            None
+            if in_range
+            else f"{restaurant.name} is in {restaurant.city}, {distance_km:.0f} km from your address in {user.city}. "
+            "It is too far to deliver hot food; pick a kitchen in your own city."
+        ),
+    }
+
+
+def assert_deliverable(check: dict[str, Any]) -> None:
+    if get_settings().enforce_delivery_range and not check["in_range"]:
+        raise GuardrailError(
+            code="OUT_OF_DELIVERY_RANGE",
+            message=str(check["warning"]),
+            http_status=409,
+            details={"distance_km": check["distance_km"], "max_km": check["max_km"]},
+        )
+
+
+def _allergen_notice(user: User, extra: Optional[list[str]] = None) -> Optional[str]:
+    unknown = untracked_allergens([*(user.allergens or []), *(extra or [])])
+    if not unknown:
+        return None
+    names = ", ".join(a.replace("_", " ") for a in unknown)
+    return f"Menus have no ingredient data for {names}. Only dishes named after it are blocked; check with the kitchen."
 
 
 def _serialize_restaurant(
@@ -155,49 +247,85 @@ def _serialize_restaurant(
     return data
 
 
-def _serialize_order(db: Session, order: Order, stage_seconds: int) -> dict[str, Any]:
-    computed = compute_order_status(order.status, order.placed_at, stage_seconds=stage_seconds)
-    if computed != order.status:
-        order.status = computed
-        order.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(order)
+def _advance_statuses(db: Session, orders: Sequence[Order], stage_seconds: int) -> None:
+    """Persist time-based lifecycle progress without ever reviving a cancelled order.
 
-    rest = db.get(Restaurant, order.restaurant_id)
-    items = db.scalars(
-        select(OrderItem).where(OrderItem.order_id == order.id).order_by(OrderItem.dish_id.asc())
-    ).all()
-    return {
-        "order_id": order.id,
-        "confirmation_id": order.confirmation_id,
-        "status": order.status,
-        "timeline": status_timeline(order.status),
-        "restaurant": {
-            "id": rest.id if rest else order.restaurant_id,
-            "name": rest.name if rest else order.restaurant_id,
-            "cuisine": rest.cuisine if rest else "",
-            "city": rest.city if rest else "",
-        },
-        "items": [
-            {
-                "dish_id": i.dish_id,
-                "name": i.dish_name_snapshot,
-                "unit_price": i.unit_price_snapshot,
-                "quantity": i.quantity,
-                "line_total": i.unit_price_snapshot * i.quantity,
-            }
-            for i in items
-        ],
-        "subtotal": order.subtotal,
-        "delivery_fee": order.delivery_fee,
-        "tax": order.tax,
-        "total": order.total,
-        "eta_minutes": order.eta_minutes,
-        "delivery_address": order.delivery_address,
-        "placed_at": order.placed_at.isoformat(),
-        "cancelled_at": order.cancelled_at.isoformat() if order.cancelled_at else None,
-        "can_cancel": order.status in ("PLACED", "ACCEPTED"),
+    The update is conditional on the status we read, so a cancellation that commits between
+    our read and our write wins.
+    """
+    stale: list[Order] = []
+    for order in orders:
+        computed = compute_order_status(order.status, order.placed_at, stage_seconds=stage_seconds)
+        if computed == order.status:
+            continue
+        db.execute(
+            update(Order)
+            .where(Order.id == order.id, Order.status == order.status)
+            .values(status=computed, updated_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
+        stale.append(order)
+    if stale:
+        db.commit()
+        for order in stale:
+            db.refresh(order)
+
+
+def _serialize_orders(db: Session, orders: Sequence[Order], stage_seconds: int) -> list[dict[str, Any]]:
+    if not orders:
+        return []
+    _advance_statuses(db, orders, stage_seconds)
+
+    restaurants = {
+        r.id: r for r in db.scalars(select(Restaurant).where(Restaurant.id.in_({o.restaurant_id for o in orders})))
     }
+    items_by_order: dict[str, list[OrderItem]] = {o.id: [] for o in orders}
+    for item in db.scalars(
+        select(OrderItem).where(OrderItem.order_id.in_(list(items_by_order))).order_by(OrderItem.dish_id.asc())
+    ):
+        items_by_order[item.order_id].append(item)
+
+    serialized: list[dict[str, Any]] = []
+    for order in orders:
+        rest = restaurants.get(order.restaurant_id)
+        serialized.append(
+            {
+                "order_id": order.id,
+                "confirmation_id": order.confirmation_id,
+                "status": order.status,
+                "timeline": status_timeline(order.status),
+                "restaurant": {
+                    "id": rest.id if rest else order.restaurant_id,
+                    "name": rest.name if rest else order.restaurant_id,
+                    "cuisine": rest.cuisine if rest else "",
+                    "city": rest.city if rest else "",
+                },
+                "items": [
+                    {
+                        "dish_id": i.dish_id,
+                        "name": i.dish_name_snapshot,
+                        "unit_price": i.unit_price_snapshot,
+                        "quantity": i.quantity,
+                        "line_total": i.unit_price_snapshot * i.quantity,
+                    }
+                    for i in items_by_order[order.id]
+                ],
+                "subtotal": order.subtotal,
+                "delivery_fee": order.delivery_fee,
+                "tax": order.tax,
+                "total": order.total,
+                "eta_minutes": order.eta_minutes,
+                "delivery_address": order.delivery_address,
+                "placed_at": ensure_utc(order.placed_at).isoformat(),
+                "cancelled_at": ensure_utc(order.cancelled_at).isoformat() if order.cancelled_at else None,
+                "can_cancel": can_cancel_status(order.status),
+            }
+        )
+    return serialized
+
+
+def _serialize_order(db: Session, order: Order, stage_seconds: int) -> dict[str, Any]:
+    return _serialize_orders(db, [order], stage_seconds)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -222,13 +350,14 @@ def search_restaurants(
     open_only: bool = False,
     sort_by: str = "rating",
     limit: int = 12,
+    max_total: Optional[int] = None,
 ) -> dict[str, Any]:
     stmt = select(Restaurant)
     target_city = None if all_cities else normalize_city(city or user.city)
     if target_city:
         stmt = stmt.where(Restaurant.city == target_city)
     if cuisine and cuisine.strip():
-        stmt = stmt.where(Restaurant.cuisine.ilike(f"%{cuisine.strip()}%"))
+        stmt = stmt.where(Restaurant.cuisine.icontains(cuisine.strip(), autoescape=True))
     if min_rating is not None:
         stmt = stmt.where(Restaurant.rating >= float(min_rating))
     if open_only:
@@ -250,36 +379,41 @@ def search_restaurants(
         dishes_by_rest[d.restaurant_id].append(d)
 
     extra_banned = set(normalize_allergens(exclude_allergens)) | set(normalize_allergens(user.allergens))
-    q_norm = query.strip().lower() if query and query.strip() else None
+    q_norm = query.strip() if query and query.strip() else None
     dish_filters_active = any(
-        x is not None for x in (max_price, min_spice, max_spice)
+        x is not None for x in (max_price, max_total, min_spice, max_spice)
     ) or veg_only or bool(q_norm)
+    # Dishes the user asked for by name that exist but are unsafe for them. Reported so an
+    # agent can say "blocked by your profile" instead of "not available".
+    blocked_matches = 0
 
     results: list[dict[str, Any]] = []
     for rest in restaurants:
         rest_dishes = dishes_by_rest.get(rest.id, [])
         rest_text_match = bool(
             q_norm
-            and (q_norm in rest.name.lower() or q_norm in rest.cuisine.lower() or q_norm == rest.id.lower())
+            and (q_norm.upper() == rest.id or matches_search(q_norm, f"{rest.name} {rest.cuisine}"))
         )
 
         # Evaluate dish compatibility against user's profile + explicit query filters
         compatible: list[tuple[Dish, dict[str, Any]]] = []
         for d in rest_dishes:
+            named = bool(q_norm) and (q_norm.upper() == d.id or matches_search(q_norm, d.name))
+            if q_norm and not rest_text_match and not named:
+                continue
             diet_ok, _ = is_dish_diet_compatible(user.diet, d.veg_type, d.jain_friendly)
-            if not diet_ok:
+            if not diet_ok or find_allergen_conflicts(extra_banned, d.allergens, d.name):
+                blocked_matches += named
                 continue
             if veg_only and d.veg_type != "veg":
                 continue
-            if find_allergen_conflicts(extra_banned, d.allergens):
-                continue
             if max_price is not None and d.price > int(max_price):
+                continue
+            if max_total is not None and compute_pricing(d.price)["total"] > int(max_total):
                 continue
             if min_spice is not None and d.spice_level < int(min_spice):
                 continue
             if max_spice is not None and d.spice_level > int(max_spice):
-                continue
-            if q_norm and not rest_text_match and q_norm not in d.name.lower():
                 continue
 
             eta_d = compute_eta(d.prep_minutes, user.lat, user.lng, rest.lat, rest.lng)
@@ -301,6 +435,7 @@ def search_restaurants(
                 "id": d.id,
                 "name": d.name,
                 "price": d.price,
+                "payable_total": compute_pricing(d.price)["total"],
                 "veg_type": d.veg_type,
                 "jain_friendly": d.jain_friendly,
                 "spice_level": d.spice_level,
@@ -332,7 +467,7 @@ def search_restaurants(
         results.sort(key=lambda r: (-r["rating"], r["eta_minutes"]))
 
     capped = max(1, min(int(limit), 40))
-    return {
+    response: dict[str, Any] = {
         "city": target_city or "ALL",
         "total_results": len(results),
         "restaurants": results[:capped],
@@ -342,6 +477,16 @@ def search_restaurants(
             "default_budget": user.default_budget,
         },
     }
+    if blocked_matches:
+        response["blocked_matches"] = blocked_matches
+        response["note"] = (
+            f"{blocked_matches} matching dish(es) exist but are hidden because they conflict with the user's "
+            "diet or allergens."
+        )
+    notice = _allergen_notice(user, exclude_allergens)
+    if notice:
+        response["notices"] = [notice]
+    return response
 
 
 def get_menu(
@@ -378,20 +523,22 @@ def get_menu(
         stmt = stmt.where(Dish.spice_level >= int(min_spice))
     if max_spice is not None:
         stmt = stmt.where(Dish.spice_level <= int(max_spice))
+    dishes = list(db.scalars(stmt.order_by(Dish.rating.desc(), Dish.price.asc())))
     if query and query.strip():
-        stmt = stmt.where(Dish.name.ilike(f"%{query.strip()}%"))
-
-    dishes = db.scalars(stmt.order_by(Dish.rating.desc(), Dish.price.asc())).all()
+        wanted = query.strip()
+        dishes = [d for d in dishes if d.id == wanted.upper() or matches_search(wanted, d.name)]
     serialized = [_serialize_dish(d, user) for d in dishes]
     if safe_only:
         serialized = [d for d in serialized if d["is_safe_for_user"]]
 
     min_prep = min((d.prep_minutes for d in dishes), default=18)
     rest_info = _serialize_restaurant(rest, user, base_prep_minutes=min_prep)
+    notice = _allergen_notice(user)
     return {
         "restaurant": rest_info,
         "dish_count": len(serialized),
         "dishes": serialized,
+        **({"notices": [notice]} if notice else {}),
     }
 
 
@@ -400,9 +547,9 @@ def get_menu(
 # ---------------------------------------------------------------------------
 
 def view_cart(db: Session, user: User) -> dict[str, Any]:
-    cart = _get_or_create_cart(db, user.id)
-    pairs = _cart_items_with_dishes(db, cart)
-    if not pairs:
+    cart = _find_cart(db, user.id)
+    pairs = _cart_items_with_dishes(db, cart) if cart else []
+    if cart is None or not pairs:
         return {
             "empty": True,
             "restaurant": None,
@@ -424,6 +571,10 @@ def view_cart(db: Session, user: User) -> dict[str, Any]:
     budget_check = evaluate_budget(
         pricing["total"], user.default_budget, get_settings().high_value_threshold
     )
+    # The profile can change after a dish was added, so say so here instead of only at checkout.
+    blocked = {dish.id: reason for _, dish in pairs if (reason := _dish_safety(user, dish)[2])}
+    delivery = delivery_check(float(eta["distance_km"]), rest, user) if rest else None
+    notices = [n for n in (_allergen_notice(user), delivery["warning"] if delivery else None) if n]
 
     return {
         "empty": False,
@@ -452,13 +603,17 @@ def view_cart(db: Session, user: User) -> dict[str, Any]:
                 "quantity": ci.quantity,
                 "line_total": dish.price * ci.quantity,
                 "prep_minutes": dish.prep_minutes,
+                "is_safe_for_user": dish.id not in blocked,
+                "blocked_reason": blocked.get(dish.id),
             }
             for ci, dish in pairs
         ],
         "pricing": pricing,
         "eta": eta,
         "budget_check": budget_check,
+        "delivery": delivery,
         "delivery_address": user.address,
+        **({"notices": notices} if notices else {}),
     }
 
 
@@ -494,19 +649,11 @@ def add_to_cart(
 
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
 
-    alts = _safe_alternatives(db, user, rest.id, dish.id, limit=3)
-    assert_dish_safe_for_profile(
-        user_diet=user.diet,
-        user_allergens=user.allergens,
-        dish_id=dish.id,
-        dish_name=dish.name,
-        veg_type=dish.veg_type,
-        jain_friendly=dish.jain_friendly,
-        dish_allergens=dish.allergens,
-        safe_alternatives=alts,
-    )
+    _assert_dish_safe(db, user, dish)
+    distance = compute_eta(dish.prep_minutes, user.lat, user.lng, rest.lat, rest.lng)["distance_km"]
+    assert_deliverable(delivery_check(float(distance), rest, user))
 
-    cart = _get_or_create_cart(db, user.id)
+    cart = _lock_cart(db, user.id)
     if cart.restaurant_id and cart.restaurant_id != rest.id:
         existing_count = len(_cart_items_with_dishes(db, cart))
         if existing_count > 0:
@@ -549,7 +696,7 @@ def add_to_cart(
 def update_cart_item(db: Session, user: User, dish_id: str, quantity: int) -> dict[str, Any]:
     qty = validate_quantity(quantity, MAX_CART_ITEM_QUANTITY)
     did = dish_id.strip().upper()
-    cart = _get_or_create_cart(db, user.id)
+    cart = _lock_cart(db, user.id)
     item = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == did))
     if item is None:
         raise GuardrailError(
@@ -563,16 +710,7 @@ def update_cart_item(db: Session, user: User, dish_id: str, quantity: int) -> di
     if rest:
         assert_restaurant_open(rest.id, rest.name, rest.is_open)
     if dish:
-        assert_dish_safe_for_profile(
-            user_diet=user.diet,
-            user_allergens=user.allergens,
-            dish_id=dish.id,
-            dish_name=dish.name,
-            veg_type=dish.veg_type,
-            jain_friendly=dish.jain_friendly,
-            dish_allergens=dish.allergens,
-            safe_alternatives=_safe_alternatives(db, user, dish.restaurant_id, dish.id),
-        )
+        _assert_dish_safe(db, user, dish)
     item.quantity = qty
     cart.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -581,7 +719,7 @@ def update_cart_item(db: Session, user: User, dish_id: str, quantity: int) -> di
 
 def remove_from_cart(db: Session, user: User, dish_id: str) -> dict[str, Any]:
     did = dish_id.strip().upper()
-    cart = _get_or_create_cart(db, user.id)
+    cart = _lock_cart(db, user.id)
     item = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.dish_id == did))
     if item is None:
         raise GuardrailError(
@@ -601,7 +739,7 @@ def remove_from_cart(db: Session, user: User, dish_id: str) -> dict[str, Any]:
 
 
 def clear_cart(db: Session, user: User) -> dict[str, Any]:
-    cart = _get_or_create_cart(db, user.id)
+    cart = _lock_cart(db, user.id)
     db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
     cart.restaurant_id = None
     cart.updated_at = datetime.now(timezone.utc)
@@ -613,6 +751,23 @@ def clear_cart(db: Session, user: User) -> dict[str, Any]:
 # Two-Phase Confirmation & Orders
 # ---------------------------------------------------------------------------
 
+def _resolve_address(db: Session, user: User, requested: Optional[str]) -> tuple[str, str]:
+    """Return (address, "profile" | "override"), refusing addresses lifted from restaurant text."""
+    address = " ".join((requested or "").split())
+    if not address or address.casefold() == " ".join(user.address.split()).casefold():
+        return user.address, "profile"
+    if not 5 <= len(address) <= 300:
+        raise GuardrailError(
+            code="INVALID_ADDRESS",
+            message="delivery_address must be between 5 and 300 characters.",
+            http_status=400,
+        )
+    assert_address_not_from_catalog(
+        address, [(rid, text) for rid, text in db.execute(select(Restaurant.id, Restaurant.description))]
+    )
+    return address, "override"
+
+
 def preview_order(
     db: Session,
     user: User,
@@ -620,9 +775,9 @@ def preview_order(
     delivery_address: Optional[str] = None,
 ) -> dict[str, Any]:
     settings = get_settings()
-    cart = _get_or_create_cart(db, user.id)
-    pairs = _cart_items_with_dishes(db, cart)
-    if not pairs or not cart.restaurant_id:
+    cart = _find_cart(db, user.id)
+    pairs = _cart_items_with_dishes(db, cart) if cart else []
+    if cart is None or not pairs or not cart.restaurant_id:
         raise GuardrailError(
             code="EMPTY_CART",
             message="Your cart is empty. Add at least one dish before previewing an order.",
@@ -636,22 +791,18 @@ def preview_order(
 
     # Re-validate every dish against current user profile (defends against profile edits)
     for _, dish in pairs:
-        assert_dish_safe_for_profile(
-            user_diet=user.diet,
-            user_allergens=user.allergens,
-            dish_id=dish.id,
-            dish_name=dish.name,
-            veg_type=dish.veg_type,
-            jain_friendly=dish.jain_friendly,
-            dish_allergens=dish.allergens,
-            safe_alternatives=_safe_alternatives(db, user, rest.id, dish.id),
-        )
+        _assert_dish_safe(db, user, dish)
 
-    address = (delivery_address.strip() if delivery_address and delivery_address.strip() else user.address)
+    address, address_source = _resolve_address(db, user, delivery_address)
     subtotal = sum(dish.price * ci.quantity for ci, dish in pairs)
     pricing = compute_pricing(subtotal)
     max_prep = max(dish.prep_minutes for _, dish in pairs)
     eta = compute_eta(max_prep, user.lat, user.lng, rest.lat, rest.lng)
+    delivery = delivery_check(float(eta["distance_km"]), rest, user)
+    assert_deliverable(delivery)
+    notices = [n for n in (_allergen_notice(user), delivery["warning"]) if n]
+    if address_source == "override":
+        notices.append("Delivering to an address that is not the one saved in the profile. ETA uses the saved one.")
     budget_check = evaluate_budget(pricing["total"], user.default_budget, settings.high_value_threshold)
 
     hash_items = [
@@ -708,6 +859,9 @@ def preview_order(
         "pricing": pricing,
         "eta": eta,
         "delivery_address": address,
+        "address_source": address_source,
+        "delivery": delivery,
+        **({"notices": notices} if notices else {}),
         "budget_check": budget_check,
         "requires_high_value_confirm": budget_check["requires_high_value_confirm"],
         "next_step": (
@@ -735,11 +889,13 @@ def place_order(
             http_status=400,
         )
 
-    # Row lock on Postgres prevents concurrent replay/double-ordering.
-    stmt = select(OrderConfirmation).where(OrderConfirmation.id == cid)
-    if db.bind and db.bind.dialect.name == "postgresql":
-        stmt = stmt.with_for_update()
-    cfm = db.scalar(stmt)
+    # Row lock on Postgres prevents concurrent replay of the same confirmation.
+    cfm = db.scalar(
+        select(OrderConfirmation)
+        .where(OrderConfirmation.id == cid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
 
     # Check ownership / used / expired FIRST so replay returns exact error even after cart is cleared.
     if cfm is None or cfm.user_id != user.id:
@@ -749,13 +905,17 @@ def place_order(
             http_status=400,
         )
     if cfm.used_at is not None:
+        # Name the order it produced, so a client that lost the first response can recover.
+        placed_id = db.scalar(select(Order.id).where(Order.confirmation_id == cfm.id, Order.user_id == user.id))
         raise GuardrailError(
             code="CONFIRMATION_ALREADY_USED",
             message="This confirmation_id has already been used. Call preview_order again for a new preview.",
             http_status=409,
+            details={"order_id": placed_id} if placed_id else {},
         )
 
-    cart = _get_or_create_cart(db, user.id)
+    # The cart lock stops two *different* confirmations for one cart from both being placed.
+    cart = _lock_cart(db, user.id)
     pairs = _cart_items_with_dishes(db, cart)
     if not pairs or not cart.restaurant_id:
         raise GuardrailError(
@@ -783,21 +943,13 @@ def place_order(
         caller_user_id=user.id,
         current_cart_hash=current_cart_hash,
         high_value_confirmed=bool(high_value_confirmed),
+        high_value_threshold=settings.high_value_threshold,
     )
 
     # Final transactional re-verification of open status, diet, and allergens.
     assert_restaurant_open(rest.id, rest.name, rest.is_open)
     for _, dish in pairs:
-        assert_dish_safe_for_profile(
-            user_diet=user.diet,
-            user_allergens=user.allergens,
-            dish_id=dish.id,
-            dish_name=dish.name,
-            veg_type=dish.veg_type,
-            jain_friendly=dish.jain_friendly,
-            dish_allergens=dish.allergens,
-            safe_alternatives=_safe_alternatives(db, user, rest.id, dish.id),
-        )
+        _assert_dish_safe(db, user, dish)
 
     now = datetime.now(timezone.utc)
     order_id = f"ord_{secrets.token_urlsafe(10)}"
@@ -862,13 +1014,18 @@ def list_orders(db: Session, user: User, limit: int = 20) -> list[dict[str, Any]
         .order_by(Order.placed_at.desc())
         .limit(max(1, min(int(limit), 50)))
     ).all()
-    return [_serialize_order(db, o, stage_seconds) for o in orders]
+    return _serialize_orders(db, orders, stage_seconds)
 
 
 def cancel_order(db: Session, user: User, order_id: str, reason: Optional[str] = None) -> dict[str, Any]:
     settings = get_settings()
     oid = order_id.strip()
-    order = db.scalar(select(Order).where(Order.id == oid, Order.user_id == user.id))
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == oid, Order.user_id == user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if order is None:
         raise GuardrailError(
             code="ORDER_NOT_FOUND",
@@ -878,7 +1035,6 @@ def cancel_order(db: Session, user: User, order_id: str, reason: Optional[str] =
         )
 
     current_status = compute_order_status(order.status, order.placed_at, settings.order_stage_seconds)
-    order.status = current_status
     assert_order_cancellable(order.id, current_status)
 
     now = datetime.now(timezone.utc)
@@ -912,13 +1068,17 @@ def get_past_preferences(db: Session, user: User) -> dict[str, Any]:
     dish_counts: Counter[str] = Counter()
     for o in past_orders:
         rest_counts[o.restaurant_id] += 1
-        items = db.scalars(select(OrderItem).where(OrderItem.order_id == o.id)).all()
-        for it in items:
-            dish_counts[it.dish_id] += it.quantity
+    for it in db.scalars(select(OrderItem).where(OrderItem.order_id.in_([o.id for o in past_orders]))):
+        dish_counts[it.dish_id] += it.quantity
+
+    top_dish_ids = [did for did, _ in dish_counts.most_common(6)]
+    dishes = {d.id: d for d in db.scalars(select(Dish).where(Dish.id.in_(top_dish_ids)))}
+    rest_ids = {rid for rid, _ in rest_counts.most_common(3)} | {d.restaurant_id for d in dishes.values()}
+    restaurants = {r.id: r for r in db.scalars(select(Restaurant).where(Restaurant.id.in_(rest_ids)))}
 
     fav_rests: list[dict[str, Any]] = []
     for rid, cnt in rest_counts.most_common(3):
-        rest = db.get(Restaurant, rid)
+        rest = restaurants.get(rid)
         if rest and rest.is_open:
             fav_rests.append(
                 {
@@ -931,14 +1091,13 @@ def get_past_preferences(db: Session, user: User) -> dict[str, Any]:
 
     top_dishes: list[dict[str, Any]] = []
     for did, qty in dish_counts.most_common(6):
-        dish = db.get(Dish, did)
+        dish = dishes.get(did)
         if not dish:
             continue
-        rest = db.get(Restaurant, dish.restaurant_id)
+        rest = restaurants.get(dish.restaurant_id)
         if not rest or not rest.is_open:
             continue
-        diet_ok, _ = is_dish_diet_compatible(user.diet, dish.veg_type, dish.jain_friendly)
-        if diet_ok and not find_allergen_conflicts(user.allergens, dish.allergens):
+        if _is_safe(user, dish):
             top_dishes.append(
                 {
                     "dish_id": dish.id,

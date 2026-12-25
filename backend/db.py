@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from typing import Any
+from typing import Any, Callable, Optional
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -52,8 +52,21 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+_session_factory_override: Optional[Callable[[], Session]] = None
+
+
+def set_session_factory(factory: Optional[Callable[[], Session]]) -> None:
+    """Point code that runs outside a request dependency (MCP tools, SSE) at another database."""
+    global _session_factory_override
+    _session_factory_override = factory
+
+
+def new_session() -> Session:
+    """Open a short-lived session for work that must not hold a request-scoped connection."""
+    return (_session_factory_override or SessionLocal)()
+
+
 def ping_db() -> dict[str, Any]:
     """Run a lightweight connectivity check against the configured database."""
-    with engine.connect() as conn:
-        result = conn.execute(text("SELECT 1, current_database()")).one()
-        return {"ok": result[0] == 1, "database": result[1]}
+    with new_session() as db:
+        return {"ok": db.scalar(text("SELECT 1")) == 1}

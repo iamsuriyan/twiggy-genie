@@ -8,6 +8,7 @@ import { useAuth } from "@/components/AuthContext";
 import { OrderTimeline } from "@/components/OrderTimeline";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { OrderRecord } from "@/lib/types";
+import { isActiveOrder, useOrderStreams } from "@/lib/useOrderStreams";
 
 export default function OrdersPage() {
   const router = useRouter();
@@ -21,6 +22,9 @@ export default function OrdersPage() {
     try {
       const data = await apiFetch<{ orders: OrderRecord[] }>("/api/orders?limit=30");
       setOrders(data.orders);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not load your orders.");
     } finally {
       setFetching(false);
     }
@@ -31,29 +35,10 @@ export default function OrdersPage() {
     if (user) load();
   }, [loading, user, router, load]);
 
-  // Poll/refresh active orders gently alongside SSE so simulator transitions update live.
-  useEffect(() => {
-    const active = orders.find((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED");
-    if (!active) return;
-
-    const es = new EventSource(`/api/orders/${active.order_id}/stream`, {
-      withCredentials: true,
-    });
-    es.addEventListener("status", (ev) => {
-      try {
-        const snap = JSON.parse((ev as MessageEvent).data) as OrderRecord;
-        setOrders((prev) => prev.map((o) => (o.order_id === snap.order_id ? snap : o)));
-      } catch {
-        // ignore
-      }
-    });
-    es.addEventListener("done", () => {
-      es.close();
-      load();
-    });
-    es.onerror = () => es.close();
-    return () => es.close();
-  }, [orders, load]);
+  const replaceOrder = useCallback((updated: OrderRecord) => {
+    setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)));
+  }, []);
+  useOrderStreams(orders.filter(isActiveOrder).map((o) => o.order_id), replaceOrder);
 
   async function cancelOrder(orderId: string) {
     setBusyId(orderId);
@@ -63,7 +48,7 @@ export default function OrdersPage() {
         method: "POST",
         body: "{}",
       });
-      setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)));
+      replaceOrder(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not cancel order.");
     } finally {
@@ -103,7 +88,7 @@ export default function OrdersPage() {
           <div className="flex justify-center py-20">
             <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
           </div>
-        ) : orders.length === 0 ? (
+        ) : orders.length === 0 && !error ? (
           <div className="card-surface rounded-2xl p-10 text-center space-y-2">
             <p className="font-display text-xl">No orders yet</p>
             <p className="text-[13.5px] text-[var(--ink-muted)]">

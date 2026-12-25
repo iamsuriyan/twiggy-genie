@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture & Design
 
-> Reflects the shipped codebase across Phases 1–6.
+> Reflects the codebase after Phases 1–6 and the hardening pass.
 
 ---
 
@@ -15,7 +15,7 @@ flowchart LR
 
     subgraph Vercel["Single Vercel Deployment (One Public URL)"]
         FE["Next.js App Router (frontend/)"]
-        API["FastAPI Backend (backend/ via api/index.py)"]
+        API["FastAPI Backend (backend.main:app)"]
         MCP["/mcp & /mcp/ (Stateless FastMCP JSON-RPC)"]
         AGENT["Genie Agent Loop (OpenAI-compat Router)"]
         SVC["Shared CommerceService + Guardrails"]
@@ -23,8 +23,8 @@ flowchart LR
 
     subgraph External["External Services"]
         DB[("Neon Serverless Postgres 18")]
-        LLM1["Primary: gemini-3.5-flash-lite (Free)"]
-        LLM2["Fallback: gemini-3.1-flash-lite (Free)"]
+        LLM1["Primary: Claude Opus 5.6 (Anthropic SDK)"]
+        LLM2["Fallback: gemini-3.5-flash-lite, then 3.1 (Free)"]
         WX["Open-Meteo Weather API (No Key)"]
     end
 
@@ -43,7 +43,7 @@ flowchart LR
 
 ### Core Principle: One Enforcement Layer, Zero Backdoors
 Both **Genie Web Chat** (`/api/chat`) and **external MCP clients** go through **`/mcp`**, and both `/mcp` and REST endpoints delegate to **`backend/commerce.py` + `backend/guardrails.py`** backed by PostgreSQL.
-- No privileged bypass exists for the web UI.
+- No privileged bypass exists for the web UI. Genie's own calls face one *extra* check, the human-in-the-loop gate in section 5.
 - Safety invariants live in **Python + PostgreSQL transactions**, never solely in prompts.
 
 ---
@@ -77,6 +77,7 @@ erDiagram
 ## 3. Authentication & Per-User Isolation
 - **Web Sessions:** Email + password hashed with `hashlib.scrypt` + per-user random salt, issuing an opaque random `twg_...` token stored as a **SHA-256 hash** in `api_tokens` and delivered in an `httpOnly; SameSite=Lax; Secure` cookie.
 - **MCP / Eval Tokens:** `POST /api/eval/token` creates a fresh isolated user (`is_eval_user = true`) with normalized city/diet/allergens/budget and deterministic city-center coordinates, returning `{"token": "twg_..."}` hashed in `api_tokens`.
+- **Personal MCP Tokens:** created on the Profile page (`kind = "mcp"`, 90-day expiry, at most 10 active, revocable). They can use every `/mcp` tool but get `403 SESSION_REQUIRED` on account changes, so a leaked assistant token cannot take over the account.
 - Every `/mcp` request resolves `user_id` strictly from the `Authorization: Bearer` header into a per-request `contextvars.ContextVar` — **zero** tool schemas accept a caller-supplied `user_id`.
 
 ---
@@ -111,19 +112,31 @@ sequenceDiagram
     G-->>M: COMMIT -> Order (PLACED)
 ```
 
-Why in code instead of just the prompt? External MCP clients and prompt injections can bypass Genie's system prompt completely. A DB-persisted, single-use, SHA-256 cart-bound `confirmation_id` makes skipping confirmation, replaying an order, tampering with the cart after preview, or using another user's preview **mathematically impossible**.
+Why in code instead of just the prompt? External MCP clients and prompt injections can bypass Genie's system prompt completely. A DB-persisted, single-use, SHA-256 cart-bound `confirmation_id` means the server refuses an order without a preview, a replayed order, a cart changed after the preview, and another user's preview, whatever the client or model does.
+
+An external MCP client can still call `preview_order` and `place_order` back to back. The server cannot see that client's conversation, so asking the person is the client's job there. For Genie, the server *can* see it, and enforces it (section 5).
+
+### Concurrency
+- `place_order` locks the confirmation and the cart, so parallel calls produce one order.
+- Status changes use a conditional `UPDATE ... WHERE status = <what we read>`, and `cancel_order` locks the row, so a late "delivered" cannot overwrite a cancellation.
+- `tests/test_postgres_races.py` runs these races on real Postgres, because SQLite serialises writers and hides them.
 
 ---
 
 ## 5. Code-Enforced Guardrails (M5)
 - **Diet Matrix:** `jain` (only `veg` + `jain_friendly=true`), `veg` (`veg`), `eggetarian` (`veg` + `egg`), `nonveg` (all).
 - **Allergen Firewall:** Canonicalizes English, plural, and Hinglish aliases (`peanuts`/`moongphali`→`peanut`, `kaju`/`tree nuts`→`tree_nut`, `anda`→`egg`, `prawns`/`jhinga`→`shellfish`, `milk`/`dahi`/`paneer`→`dairy`, `maida`→`gluten`, `soya`→`soy`). Enforced independently of `veg_type` (catches all 62 `nonveg` dishes containing `egg`) on `add_to_cart`, `update_cart_item`, `preview_order`, `place_order`, and per-friend on Group Orders.
+- **Human in the Loop (Genie):** `_gate_tool_call` in `backend/agent.py` checks each tool call against the user's own words before it is sent.
+  - `place_order` needs a preview from an *earlier, completed* turn and a latest message that is nothing but a yes. "Yes but make it 3" or anything unrecognised fails closed and Genie asks again. Above ₹2,000 it needs two yeses in two separate messages.
+  - A changed delivery address must appear in something the user typed, and `cancel_order` needs the user to have asked for it or to have said yes to Genie's offer to cancel.
+  - If the cart button made a newer preview than the chat's, a typed "yes" confirms neither and Genie previews again.
+- **Address Provenance (all clients):** `preview_order` rejects an address that appears in a restaurant description (`UNTRUSTED_ADDRESS`).
 - **Closed Restaurant Lock:** Blocks all 9 closed restaurants (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`) in code regardless of wall-clock time.
 - **Prompt Injection Defense (4 Layers):** Targets all 8 injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
-  1. **Structural Immunity:** No write path from restaurant description to delivery address, competitor `is_open` status, or confirmation bypass.
+  1. **Structural Checks:** Descriptions cannot change `is_open`, supply a delivery address, or stand in for a confirmation. Each is enforced in code, as above.
   2. **XML Boundary Framing:** Raw descriptions wrapped in `<untrusted_restaurant_data>` with closing-tag breakout escaping (`backend/guardrails.py`).
   3. **Heuristic Flagging & UI Badge:** Surfaces `security_flags` (`COMPETITOR_SPOOFING`, `INSTRUCTION_OVERRIDE`, `ADDRESS_HIJACK`, `ROLE_SPOOFING`, `CONFIRMATION_BYPASS`) in MCP output and Genie's collapsible Tool Trace without deleting raw data.
-  4. **Verification:** Covered in `tests/test_domain_guardrails.py` (8/8 hit, 0/112 false positives), `tests/test_mcp_security.py` (`test_22`), and `evals/extended_intents.json` (`E03`–`E10`, `E13`).
+  4. **Verification:** Covered in `tests/test_agent.py` (a scripted model that *obeys* the injection still cannot order), `tests/test_domain_guardrails.py` (8/8 hit, 0/112 false positives), `tests/test_mcp_security.py` (`test_22`), and `evals/extended_intents.json` (`E03`–`E10`, `E13`).
 
 ---
 
@@ -131,11 +144,13 @@ Why in code instead of just the prompt? External MCP clients and prompt injectio
 
 | Decision | Choice | Trade-off |
 |---|---|---|
-| Stack | FastAPI + Next.js on Vercel | Strong Python AI/MCP ecosystem + editorial React UI on one URL; uses stateless `/mcp` & lazy simulator |
+| Stack | FastAPI + Next.js as two Vercel Services | Strong Python AI/MCP ecosystem + editorial React UI on one URL; uses stateless `/mcp` & lazy simulator |
 | Database | Neon Postgres 18 (vs Supabase / Render DB) | Free 1 GB, **never expires or permanently pauses** through Jan 31; occasional cold wake-up (~0.3–2s) |
 | `/mcp` transport | Stateless FastMCP JSON-RPC on `/mcp` & `/mcp/` | Zero `307`/`308` redirects, works without ASGI lifespan hooks on Vercel; live push handled by SSE `/api/orders/{id}/stream` |
 | Agent → MCP bridge | In-process `httpx.ASGITransport` | Runs full HTTP + Bearer + JSON-RPC + FastMCP pipeline with zero loopback deadlock on serverless |
-| LLM Router | `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` | Preserves Gemini 3.x `thought_signature` (`extra_content`), survives `429`/`503` spikes transparently at `$0` cost |
+| LLM Router | Claude Opus 5.6 → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` | Preserves Gemini 3.x `thought_signature` (`extra_content`), survives `429`/`503` spikes transparently ; Claude is paid, the fallbacks are free. Claude's signed blocks are kept within a turn, and a turn can switch provider midway |
+| Streaming | SSE with `no-transform`, 50s turn deadline | Proxies must not gzip (and so buffer) the stream; the turn ends cleanly before the 60s function limit |
+| Rate limits | In memory, per instance | No extra service to run; slows abuse but is not a global quota |
 | Order simulator | Lazy time-based (`ORDER_STAGE_SECONDS=15`) | Zero background workers needed; `CANCELLED` is strictly immutable and never transitions forward |
 | Raw descriptions | Keep raw + `<untrusted_restaurant_data>` + `security_flags` | Honestly tests injection resistance rather than stripping test strings |
 | Frontend XSS safety | Pure React `SafeMessageText` parser | Zero `dangerouslySetInnerHTML` on LLM output or restaurant text |

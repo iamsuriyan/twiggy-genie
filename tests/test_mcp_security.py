@@ -3,47 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
-os.environ["DISABLE_RATE_LIMIT"] = "1"
+from sqlalchemy import select
 
 from backend.auth import revoke_token
-from backend.db import get_db
-from backend.main import create_app
-from backend.mcp_server import set_db_session_factory
 from backend.models import Dish, Order, OrderConfirmation
-from backend.seed import seed_database
 
 
 @pytest.fixture()
-def env():
-    eng = create_engine(
-        "sqlite:///:memory:",
-        future=True,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    sf = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
-    seed_database(eng, sf)
-    set_db_session_factory(sf)
-
-    app = create_app()
-
-    def override_db():
-        with sf() as db:
-            yield db
-
-    app.dependency_overrides[get_db] = override_db
-    client = TestClient(app, follow_redirects=False)
-    yield client, sf
-    set_db_session_factory(None)
+def env(api):
+    return api.client, api.sessions
 
 
 def _mint_token(client: TestClient, **profile) -> str:

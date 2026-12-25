@@ -7,7 +7,7 @@ import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/components/AuthContext";
 import { AllergenTags, FssaiDot, JainPill, SpiceMeter } from "@/components/DietaryBadge";
 import { RestaurantCard } from "@/components/RestaurantCard";
-import { ApiError, CITIES, apiFetch } from "@/lib/api";
+import { ApiError, CITIES, apiFetch, isAbortError } from "@/lib/api";
 import type { CartState, DishSummary, RestaurantSummary } from "@/lib/types";
 
 const CUISINES = ["All", "South Indian", "North Indian", "Biryani", "Chinese", "Street Food", "Healthy", "Seafood", "Desserts"];
@@ -18,43 +18,74 @@ export default function RestaurantsPage() {
   const [city, setCity] = useState<string>("");
   const [cuisine, setCuisine] = useState("All");
   const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");  // `query`, once typing pauses
   const [openOnly, setOpenOnly] = useState(false);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [fetching, setFetching] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [blockedNote, setBlockedNote] = useState<string | null>(null);
 
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [menu, setMenu] = useState<DishSummary[]>([]);
   const [menuLoading, setMenuLoading] = useState(false);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; msg: string } | null>(null);
+  // A dish from another restaurant, waiting for the user to agree to replace their cart.
+  const [replaceWith, setReplaceWith] = useState<DishSummary | null>(null);
 
   useEffect(() => {
     if (!loading && !user) router.push("/login");
     if (user && !city) setCity(user.city);
   }, [loading, user, city, router]);
 
-  const loadRestaurants = useCallback(async () => {
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const loadRestaurants = useCallback(async (signal?: AbortSignal) => {
     if (!user || !city) return;
     setFetching(true);
+    setLoadError(null);
     try {
       const params = new URLSearchParams({ city, limit: "30" });
       if (cuisine !== "All") params.set("cuisine", cuisine);
-      if (query.trim()) params.set("query", query.trim());
+      if (search) params.set("query", search);
       if (openOnly) params.set("open_only", "true");
-      const data = await apiFetch<{ restaurants: RestaurantSummary[] }>(
-        `/api/restaurants?${params.toString()}`
+      const data = await apiFetch<{ restaurants: RestaurantSummary[]; note?: string }>(
+        `/api/restaurants?${params.toString()}`,
+        { signal }
       );
       setRestaurants(data.restaurants);
-    } finally {
-      setFetching(false);
+      setBlockedNote(data.note ?? null);
+    } catch (err) {
+      if (isAbortError(err)) return; // A newer search replaced this one.
+      setLoadError(err instanceof ApiError ? err.message : "Could not load restaurants.");
     }
-  }, [user, city, cuisine, query, openOnly]);
+    setFetching(false);
+  }, [user, city, cuisine, search, openOnly]);
 
   useEffect(() => {
-    loadRestaurants();
+    const controller = new AbortController();
+    loadRestaurants(controller.signal);
+    return () => controller.abort();
   }, [loadRestaurants]);
+
+  const closeMenu = useCallback(() => {
+    setSelected(null);
+    setToast(null);
+    setReplaceWith(null);
+  }, []);
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeMenu();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, closeMenu]);
 
   async function openMenu(rest: RestaurantSummary) {
     setSelected(rest);
+    setMenu([]);
     setMenuLoading(true);
     try {
       const data = await apiFetch<{ restaurant: RestaurantSummary; dishes: DishSummary[] }>(
@@ -62,21 +93,30 @@ export default function RestaurantsPage() {
       );
       setSelected(data.restaurant);
       setMenu(data.dishes);
+    } catch (err) {
+      setToast({ kind: "err", msg: err instanceof ApiError ? err.message : "Could not load this menu." });
     } finally {
       setMenuLoading(false);
     }
   }
 
-  async function addDish(dish: DishSummary) {
+  async function addDish(dish: DishSummary, replaceCart = false) {
     setToast(null);
+    setReplaceWith(null);
     try {
       const updated = await apiFetch<CartState>("/api/cart/items", {
         method: "POST",
-        body: JSON.stringify({ dish_id: dish.id, quantity: 1 }),
+        body: JSON.stringify({ dish_id: dish.id, quantity: 1, replace_cart: replaceCart }),
       });
       setCart(updated);
       setToast({ kind: "ok", msg: `Added ${dish.name} to cart.` });
     } catch (err) {
+      if (err instanceof ApiError && err.code === "DIFFERENT_RESTAURANT") {
+        const current = err.details?.current_restaurant_name;
+        setReplaceWith(dish);
+        setToast({ kind: "err", msg: `Your cart has dishes from ${current ?? "another restaurant"}.` });
+        return;
+      }
       setToast({
         kind: "err",
         msg: err instanceof ApiError ? err.message : "Could not add dish.",
@@ -158,9 +198,20 @@ export default function RestaurantsPage() {
           <div className="flex items-center justify-center py-20">
             <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
           </div>
+        ) : loadError ? (
+          <div className="card-surface rounded-2xl p-10 text-center text-[14px] text-[var(--ink-muted)] space-y-3">
+            <p>{loadError}</p>
+            <button
+              type="button"
+              onClick={() => loadRestaurants()}
+              className="rounded-xl border border-[var(--line-strong)] px-4 py-2 text-[13px] font-medium hover:border-[var(--accent)] cursor-pointer"
+            >
+              Try again
+            </button>
+          </div>
         ) : restaurants.length === 0 ? (
           <div className="card-surface rounded-2xl p-10 text-center text-[14px] text-[var(--ink-muted)]">
-            No kitchens matched your filters. Try clearing your search or switching cuisine.
+            {blockedNote ?? "No kitchens matched your filters. Try clearing your search or switching cuisine."}
           </div>
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -217,10 +268,8 @@ export default function RestaurantsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setSelected(null);
-                  setToast(null);
-                }}
+                onClick={closeMenu}
+                aria-label="Close menu"
                 className="rounded-full p-2 hover:bg-[var(--surface-warm)] cursor-pointer"
               >
                 <X className="h-4 w-4" />
@@ -247,6 +296,15 @@ export default function RestaurantsPage() {
                 }`}
               >
                 {toast.msg}
+                {replaceWith && (
+                  <button
+                    type="button"
+                    onClick={() => addDish(replaceWith, true)}
+                    className="ml-2 font-semibold underline underline-offset-2 cursor-pointer"
+                  >
+                    Clear it and add {replaceWith.name}
+                  </button>
+                )}
               </div>
             )}
 

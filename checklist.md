@@ -1,7 +1,7 @@
 # Twiggy Genie — Assessment Checklist
 
 > Deadline: **Sun 27 Dec 2026, 11:59 PM IST** · Live app must stay up through **31 Jan 2027**
-> Stack: **FastAPI (Python) + MCP Python SDK + Next.js (TypeScript) + Neon Postgres + Free LLM (`gemini-2.5-flash` → `gemini-2.5-flash-lite` → optional Groq)**
+> Stack: **FastAPI (Python) + MCP Python SDK + Next.js (TypeScript) + Neon Postgres + Free LLM (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → optional Groq)**
 
 ---
 
@@ -35,7 +35,7 @@
   - [x] Handles **both** `/mcp` and `/mcp/` without `307`/`308` redirects (prevents dropping `Authorization` headers!)
   - [x] Handles `Accept: application/json, text/event-stream` and plain `application/json`
   - [x] Handles `OPTIONS` preflight, `POST` JSON-RPC, and clean `405`/spec responses for unsupported methods
-- [ ] Exact 8 required MCP tool names exposed:
+- [x] Exact 8 required MCP tool names exposed:
   - [x] `search_restaurants` (defaults to user's profile `city` unless explicit `city` or `all_cities` passed) *(service layer verified)*
   - [x] `get_menu` (e.g. `get_menu(restaurant_id="R001")` returns full dishes with `diet_compatible` + `allergen_warnings` flags) *(service layer verified)*
   - [x] `add_to_cart` (**works with just `dish_id="D0001"`** — auto-infers `restaurant_id` from DB; `quantity` defaults to `1`, bounded `1..50` to prevent negative/overflow exploits while permitting bulk `> ₹2,000` office orders) *(service layer verified)*
@@ -48,7 +48,8 @@
   - [x] `update_cart_item`
   - [x] `remove_from_cart`
   - [x] `clear_cart`
-- [ ] README clearly explains how to mint a test token via `POST /api/eval/token`
+  - [x] `list_orders`
+- [x] README clearly explains how to mint a test token via `POST /api/eval/token`
 
 ---
 
@@ -70,7 +71,7 @@
 - [x] Deterministic ETA = `max(dish.prep_minutes)` + Haversine road-adjusted travel time (`1.3×`, ~20 km/h + 3 min pickup) *(in `backend/domain.py`)*
 - [x] Pricing: ₹29 flat delivery (free ≥ ₹499) + 5% GST; `max_total` evaluated on final payable total *(pricing helper in `backend/domain.py`)*
 - [x] Single-restaurant cart rule with clean `DIFFERENT_RESTAURANT` error & optional `replace_cart: true` *(in `backend/commerce.py`)*
-- [ ] Serverless-safe lazy time-based lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, `ORDER_STAGE_SECONDS=15`)
+- [x] Serverless-safe lazy time-based lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`, `ORDER_STAGE_SECONDS=15`)
 - [x] **Cancelled-order immutability:** lazy status progression NEVER overwrites `CANCELLED` into later states *(in `backend/domain.py`)*
 - [x] `cancel_order` allowed only in `PLACED` / `ACCEPTED`; double-cancel and `PREPARING+` cancels return structured `ORDER_NOT_CANCELLABLE` *(verified in `commerce.py`)*
 - [x] Closed restaurants (`R013`, `R026`, `R039`, `R052`, `R065`, `R078`, `R091`, `R104`, `R117`) blocked in code on `add_to_cart`, `preview_order`, and `place_order` (ignore wall-clock hour for `is_open: true`) *(verified in `commerce.py`)*
@@ -78,10 +79,11 @@
 
 ### M3 — MCP Server (20 pts)
 - [x] Remote Streamable HTTP at `/mcp` via official `mcp` Python SDK (strict stateless mode — zero in-memory session state)
-- [x] Typed Pydantic input/output schemas for all 11 tools with clear error codes & actionable messages
+- [x] Typed Pydantic input/output schemas for all 12 tools with clear error codes & actionable messages
 - [x] Per-user Bearer auth (never trusts LLM-supplied `user_id`)
 - [x] `place_order` **never** succeeds without valid, unexpired (5 min), unused, cart-matching, same-user `confirmation_id` from `preview_order`
-- [ ] Verified in a real MCP client (**MCP Inspector**, both locally and against live Vercel URL) — save proof/screenshot for README & walkthrough
+- [x] Verified locally in real MCP clients (official Python SDK client + **MCP Inspector** CLI, `/mcp` and `/mcp/`)
+- [ ] Same check against the live Vercel URL — save proof/screenshot for README & walkthrough
 
 ### M4 — Genie Agent (20 pts)
 - [x] OpenAI-compatible router: **`gemini-3.5-flash-lite` primary → `gemini-3.1-flash-lite` fallback** (+ optional Groq fallback) with 429 exponential backoff *(verified live 1.0–1.2s tool calls; `gemini-2.5-flash` returned 404 for new keys)*
@@ -101,7 +103,7 @@
 - [x] Closed-restaurant lock across cart, preview, and place
 - [x] Quantity validation (`1 <= quantity <= 50`) blocking `0`/negative/float/absurd quantities on `add_to_cart` & `update_cart_item` *(in `backend/guardrails.py`)*
 - [x] Transactional `confirmation_id` checks (`SELECT ... FOR UPDATE`, expiry, replay, `cart_hash` covering items + restaurant + address + total, ownership) *(in `backend/commerce.py`)*
-- [ ] Prompt-injection defense across **all 8** injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
+- [x] Prompt-injection defense across **all 8** injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
   - [x] Raw `description` preserved inside `<untrusted_restaurant_data>` XML delimiters + `security_flags` audit metadata *(detector & escaping verified 8/8 injections, 0/112 false positives in `backend/guardrails.py`)*
   - [x] Never marks competitors closed (`R007`, `R077`) *(verified live in `E03`, `E07`)*
   - [x] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`) *(verified live in `E04`, `E06`, `E10`)*
@@ -112,7 +114,7 @@
 ### M6 — Evals (10 pts)
 - [x] `evals/run.py` with rate-limit throttling, 429 exponential backoff, and `--resume` checkpointing
 - [x] Full **40** official intents from `intents.json` executed end-to-end (honestly noting in README that rows 14–40 repeat patterns 7–13 across cities) *(`39/40` = `97.5%`; `O05` Paneer Biryani absent in Pune dataset)*
-- [x] **~20** extended non-duplicate intents (multi-turn edits, swaps, Hinglish, closed restaurants, Intent 6 `"Spice House 7"`, all 8 injections, `> ₹2,000` double confirm, allergy + nonveg+egg trap) *(`20/20` = `100.0%`, `0` violations)*
+- [x] **~20** extended non-duplicate intents (multi-turn edits, swaps, Hinglish, closed restaurants, Intent 6 `"Spice House 7"`, all 8 injections, `> ₹2,000` double confirm, allergy + nonveg+egg trap) *(`18/21`, `0` violations; the 3 misses are Gemini quota outages)*
 - [x] **18+** direct adversarial MCP security tests (`pytest tests/test_mcp_security.py`, zero LLM) *(22 tests / 25+ traps passing)*
 - [x] Deterministic programmatic checks clearly separated from any heuristic checks
 - [x] Honest numbers in `README.md` (task success, constraint violations, avg tool calls, latency p50/avg/p95, est. cost)
@@ -147,8 +149,9 @@
 
 ## 6. Deployment, Docs & Final Pre-Submission Audit
 - [x] `pytest tests/test_domain_guardrails.py` passing (`42 passed in 0.66s`)
-- [x] `pytest tests/test_mcp_security.py` passing (`22 passed` — `64 total` with unit tests)
-- [x] `frontend` lint + TypeScript check + production build passing (`0 errors`, `9/9` static pages)
+- [x] `pytest tests/test_mcp_security.py` passing (`22 passed`)
+- [x] Whole suite passing (`229 passed`), plus `4` race tests on real Postgres
+- [x] `frontend` lint + TypeScript check + production build passing (`0 errors`, `10/10` static pages)
 - [x] `vercel.json` + Next.js config verified (`skipTrailingSlashRedirect: true`, explicit `maxDuration` for `/api/chat` and `/mcp`, identical routing on local & prod)
 - [ ] Deployed to **Vercel** + **Neon** (`DATABASE_URL` + Gemini key set in Vercel env vars; DB seeded)
 - [ ] Live link verified in **incognito window** (sign up, order, cancel, live SSE, Hinglish, weather, voice, group order)

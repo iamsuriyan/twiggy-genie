@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -20,7 +20,7 @@ import { ALLERGEN_OPTIONS, ApiError, DIET_OPTIONS, apiFetch } from "@/lib/api";
 interface GroupPayload {
   code: string;
   status: string;
-  host_user_id: string;
+  is_host: boolean;
   host_name: string;
   order_id?: string | null;
   restaurant: {
@@ -46,7 +46,8 @@ interface GroupPayload {
     id: string;
     member_name: string;
     member_diet: string;
-    member_allergens: string[];
+    member_allergens: string[] | null;
+    can_remove: boolean;
     dish_id: string;
     dish_name: string;
     veg_type: "veg" | "egg" | "nonveg";
@@ -59,6 +60,16 @@ interface GroupPayload {
   eta: { eta_minutes: number };
 }
 
+// Friends join without an account. The server hands back a token for each dish they add, and
+// keeping it here is what lets them (and nobody else) remove that dish later.
+function readItemTokens(code: string): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(`twiggy_group_${code}`) || "{}");
+  } catch {
+    return {};
+  }
+}
+
 export default function GroupOrderPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
@@ -67,6 +78,9 @@ export default function GroupOrderPage() {
 
   const [group, setGroup] = useState<GroupPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<ApiError | null>(null);
+  const [itemTokens, setItemTokens] = useState<Record<string, string>>({});
+  const prefilled = useRef(false);
   const [copied, setCopied] = useState(false);
 
   const [memberName, setMemberName] = useState("");
@@ -78,25 +92,32 @@ export default function GroupOrderPage() {
     confirmation_id: string;
     pricing: { total: number };
     requires_high_value_confirm: boolean;
+    notices?: string[];
   } | null>(null);
   const [hvAck, setHvAck] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (user && !memberName) {
+    // Once only: refilling whenever the name is empty would undo what the visitor is typing.
+    if (user && !prefilled.current) {
+      prefilled.current = true;
       setMemberName(user.name);
       setMemberDiet(user.diet);
       setMemberAllergens(user.allergens || []);
     }
-  }, [user, memberName]);
+  }, [user]);
+
+  useEffect(() => setItemTokens(readItemTokens(code)), [code]);
 
   const load = useCallback(async () => {
     if (!code) return;
     try {
       const data = await apiFetch<GroupPayload>(`/api/group/${code}`);
       setGroup(data);
-    } catch {
-      setGroup(null);
+      setLoadError(null);
+    } catch (err) {
+      // Keep showing the last good state; one dropped poll does not mean the group is gone.
+      setLoadError(err instanceof ApiError ? err : new ApiError(0, "UNKNOWN", "Could not load this group order."));
     } finally {
       setLoading(false);
     }
@@ -104,9 +125,14 @@ export default function GroupOrderPage() {
 
   useEffect(() => {
     load();
+  }, [load]);
+
+  const finished = (group && group.status !== "OPEN") || loadError?.status === 404;
+  useEffect(() => {
+    if (finished) return;
     const timer = setInterval(load, 6000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, finished]);
 
   function isSafeForMe(dish: GroupPayload["menu"][number]): boolean {
     if (memberDiet === "jain" && !(dish.veg_type === "veg" && dish.jain_friendly)) return false;
@@ -123,7 +149,7 @@ export default function GroupOrderPage() {
       return;
     }
     try {
-      const updated = await apiFetch<GroupPayload>(`/api/group/${code}/items`, {
+      const updated = await apiFetch<GroupPayload & { added_item: { id: string; token: string } }>(`/api/group/${code}/items`, {
         method: "POST",
         body: JSON.stringify({
           member_name: memberName.trim(),
@@ -135,6 +161,13 @@ export default function GroupOrderPage() {
       });
       setGroup(updated);
       setPreview(null);
+      const tokens = { ...readItemTokens(code), [updated.added_item.id]: updated.added_item.token };
+      setItemTokens(tokens);
+      try {
+        localStorage.setItem(`twiggy_group_${code}`, JSON.stringify(tokens));
+      } catch {
+        // Storage is off (private mode). Removal still works until the page is closed.
+      }
       setToast({ kind: "ok", msg: "Added to the shared table!" });
     } catch (err) {
       setToast({
@@ -145,11 +178,17 @@ export default function GroupOrderPage() {
   }
 
   async function removeItem(itemId: string) {
-    const updated = await apiFetch<GroupPayload>(`/api/group/${code}/items/${itemId}`, {
-      method: "DELETE",
-    });
-    setGroup(updated);
-    setPreview(null);
+    setToast(null);
+    try {
+      const updated = await apiFetch<GroupPayload>(`/api/group/${code}/items/${itemId}`, {
+        method: "DELETE",
+        headers: itemTokens[itemId] ? { "X-Item-Token": itemTokens[itemId] } : undefined,
+      });
+      setGroup(updated);
+      setPreview(null);
+    } catch (err) {
+      setToast({ kind: "err", msg: err instanceof ApiError ? err.message : "Could not remove that dish." });
+    }
   }
 
   async function hostPreview() {
@@ -185,7 +224,10 @@ export default function GroupOrderPage() {
       await load();
       router.push("/orders");
     } catch (err) {
+      // Most often a friend changed the table after the preview, so make the host look again.
+      setPreview(null);
       setToast({ kind: "err", msg: err instanceof ApiError ? err.message : "Order failed." });
+      load();
     } finally {
       setBusy(false);
     }
@@ -205,16 +247,20 @@ export default function GroupOrderPage() {
     return (
       <AppShell>
         <div className="card-surface rounded-2xl p-10 text-center max-w-md mx-auto">
-          <p className="font-display text-2xl">Group order not found</p>
+          <p className="font-display text-2xl">
+            {loadError?.status === 404 ? "Group order not found" : "Can't load this group order"}
+          </p>
           <p className="text-[13px] text-[var(--ink-muted)] mt-1">
-            Check the invite code or ask the host for a fresh link.
+            {loadError?.status === 404
+              ? "Check the invite code or ask the host for a fresh link."
+              : `${loadError?.message ?? "Please try again."} Retrying…`}
           </p>
         </div>
       </AppShell>
     );
   }
 
-  const isHost = Boolean(user && user.id === group.host_user_id);
+  const isHost = group.is_host;
 
   return (
     <AppShell>
@@ -240,9 +286,13 @@ export default function GroupOrderPage() {
           <button
             type="button"
             onClick={() => {
-              navigator.clipboard?.writeText(window.location.href);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
+              navigator.clipboard
+                ?.writeText(window.location.href)
+                .then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 2000);
+                })
+                .catch(() => setToast({ kind: "err", msg: "Couldn't copy. Copy the link from the address bar." }));
             }}
             className="inline-flex items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--bg)] px-4 py-2 text-[13px] font-medium hover:border-[var(--accent)] cursor-pointer self-start sm:self-center"
           >
@@ -379,9 +429,10 @@ export default function GroupOrderPage() {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono-tech">₹{it.line_total}</span>
-                      {group.status === "OPEN" && (
+                      {group.status === "OPEN" && (it.can_remove || itemTokens[it.id]) && (
                         <button
                           type="button"
+                          aria-label={`Remove ${it.dish_name}`}
                           onClick={() => removeItem(it.id)}
                           className="text-[var(--ink-subtle)] hover:text-[var(--nonveg)] cursor-pointer"
                         >
@@ -442,6 +493,11 @@ export default function GroupOrderPage() {
                   </button>
                 ) : (
                   <div className="space-y-2">
+                    {preview.notices?.map((notice) => (
+                      <p key={notice} className="rounded-lg border border-[#b47412]/30 bg-[#fef6e7] p-2.5 text-[11px] text-[#7c4d07]">
+                        {notice}
+                      </p>
+                    ))}
                     {preview.requires_high_value_confirm && (
                       <label className="flex items-start gap-2 rounded-lg border border-[#b47412]/30 bg-[#fef6e7] p-2.5 text-[11px] text-[#7c4d07] cursor-pointer">
                         <input

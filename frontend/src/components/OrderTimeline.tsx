@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Check, ChefHat, Bike, PackageCheck, ReceiptText, XCircle } from "lucide-react";
 import type { OrderRecord } from "@/lib/types";
 
@@ -25,6 +25,14 @@ export function OrderTimeline({
   compact?: boolean;
 }) {
   const isCancelled = order.status === "CANCELLED";
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+
+  // Cancelling cannot be undone, so it takes two taps. Step back if the second never comes.
+  useEffect(() => {
+    if (!confirmingCancel) return;
+    const timer = setTimeout(() => setConfirmingCancel(false), 5000);
+    return () => clearTimeout(timer);
+  }, [confirmingCancel]);
 
   return (
     <div className="card-surface rounded-2xl p-4 sm:p-5 space-y-4">
@@ -55,10 +63,13 @@ export function OrderTimeline({
           <button
             type="button"
             disabled={cancelling}
-            onClick={() => onCancel(order.order_id)}
+            onClick={() => {
+              if (confirmingCancel) onCancel(order.order_id);
+              setConfirmingCancel(!confirmingCancel);
+            }}
             className="rounded-lg border border-[var(--nonveg)]/30 bg-[var(--nonveg-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--nonveg)] hover:bg-[var(--nonveg)] hover:text-white disabled:opacity-50 transition-colors cursor-pointer"
           >
-            {cancelling ? "Cancelling…" : "Cancel order"}
+            {cancelling ? "Cancelling…" : confirmingCancel ? "Tap again to cancel" : "Cancel order"}
           </button>
         )}
       </div>
