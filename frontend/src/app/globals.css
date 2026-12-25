@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #faf7f2;
+  --surface: #ffffff;
+  --surface-warm: #f3ede3;
+  --surface-sunk: #efe8dc;
+  --ink: #191512;
+  --ink-muted: #665e55;
+  --ink-subtle: #8c8277;
+  --line: #e6dfd3;
+  --line-strong: #d5cbba;
+  --accent: #d94b28;
+  --accent-hover: #bc3d1e;
+  --accent-soft: #fdf0ec;
+  --veg: #1b7a43;
+  --veg-soft: #ebf6ef;
+  --egg: #b47412;
+  --egg-soft: #fcf5e7;
+  --nonveg: #b42318;
+  --nonveg-soft: #fceceb;
+  --shield: #245b43;
+  --shield-soft: #edf5f1;
+}
+
+@theme inline {
+  --font-display: var(--font-fraunces), Georgia, serif;
+  --font-sans: var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Tactile receipt edge perforation for preview_order confirmation cards */
+.receipt-edge {
+  background-image: radial-gradient(circle at 8px 0, var(--bg) 5px, transparent 5.5px);
+  background-size: 16px 10px;
+  background-repeat: repeat-x;
+}
+
+.receipt-shadow {
+  box-shadow:
+    0 1px 0 rgba(25, 21, 18, 0.04),
+    0 10px 28px -12px rgba(25, 21, 18, 0.12);
+}
+
+.card-surface {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(25, 21, 18, 0.03);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle warm scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-subtle);
+}
+
+/* Subtle linen grain dot pattern on hero/canvas headers */
+.editorial-dots {
+  background-image: radial-gradient(rgba(25, 21, 18, 0.055) 1px, transparent 1px);
+  background-size: 18px 18px;
+}

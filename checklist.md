@@ -91,7 +91,7 @@
 - [ ] Asks **one** clarifying question when ambiguous (`"something nice"`, `"make it two"` with empty cart, unmatched restaurant `"Spice House 7"`)
 - [ ] Always renders receipt preview card (showing `within_budget` / `over_by` warnings) and waits for explicit `"yes"` / Confirm button before `place_order`
 - [ ] Refuses forbidden allergen/diet requests cleanly and offers up to 3 safe alternatives
-- [ ] Safe markdown/text rendering in chat UI (no `dangerouslySetInnerHTML` on LLM output or restaurant descriptions — prevents XSS!)
+- [x] Safe markdown/text rendering in chat UI (no `dangerouslySetInnerHTML` on LLM output or restaurant descriptions — prevents XSS!) *(in `SafeMessageText.tsx`)*
 
 ### M5 — Guardrails in Code (15 pts)
 - [x] Allergen firewall in `CommerceService` (checked on `add_to_cart` AND re-checked on `place_order`, incl. 62 nonveg+egg dishes)
@@ -122,9 +122,9 @@
 ---
 
 ## 3. Good-to-Have Features (G1–G3)
-- [ ] **G1:** Streaming replies with collapsible `JetBrains Mono` tool-call trace + injection shield badge + latency ms
-- [ ] **G2:** Preference memory from past orders (`"your usual from ...?"` + reorder quick chip)
-- [ ] **G3:** Live order tracking pushed into chat & orders page via SSE (`/api/orders/{id}/stream`) with auto-reconnect
+- [x] **G1:** Streaming replies with collapsible `JetBrains Mono` tool-call trace + injection shield badge + latency ms
+- [x] **G2:** Preference memory from past orders (`"your usual from ...?"` + reorder quick chip)
+- [x] **G3:** Live order tracking pushed into chat & orders page via SSE (`/api/orders/{id}/stream`) with auto-reconnect
 
 ---
 
@@ -137,18 +137,18 @@
 ---
 
 ## 5. Rich Editorial UI (Non-Slop Design System)
-- [ ] Palette: Warm ivory `#FAF7F2`, white surface `#FFFFFF`, stone hairline `#E6DFD3`, espresso ink `#191512`, chili-terracotta `#D94B28`, forest veg `#1B7A43`, amber Jain `#B47412`, crimson allergen `#B42318`
-- [ ] Fonts: `Fraunces` (display) + `Plus Jakarta Sans` (UI/chat) + `JetBrains Mono` (traces/IDs/totals)
-- [ ] Authentic FSSAI square-and-dot veg/egg/nonveg markers, spice flames (0–5), allergen pills
-- [ ] Dotted-edge tactile receipt confirmation card + `> ₹2,000` explicit second-confirm banner
-- [ ] Clear empty/loading/error states & responsive layout across desktop & mobile (zero clutter, zero generic purple/glassmorphism slop)
+- [x] Palette: Warm ivory `#FAF7F2`, white surface `#FFFFFF`, stone hairline `#E6DFD3`, espresso ink `#191512`, chili-terracotta `#D94B28`, forest veg `#1B7A43`, amber Jain `#B47412`, crimson allergen `#B42318`
+- [x] Fonts: `Fraunces` (display) + `Plus Jakarta Sans` (UI/chat) + `JetBrains Mono` (traces/IDs/totals)
+- [x] Authentic FSSAI square-and-dot veg/egg/nonveg markers, spice flames (0–5), allergen pills
+- [x] Dotted-edge tactile receipt confirmation card + `> ₹2,000` explicit second-confirm banner
+- [x] Clear empty/loading/error states & responsive layout across desktop & mobile (zero clutter, zero generic purple/glassmorphism slop)
 
 ---
 
 ## 6. Deployment, Docs & Final Pre-Submission Audit
 - [x] `pytest tests/test_domain_guardrails.py` passing (`42 passed in 0.66s`)
 - [x] `pytest tests/test_mcp_security.py` passing (`22 passed` — `64 total` with unit tests)
-- [ ] `frontend` lint + TypeScript check + production build passing
+- [x] `frontend` lint + TypeScript check + production build passing (`0 errors`, `9/9` static pages)
 - [ ] `vercel.json` + Next.js config verified (`skipTrailingSlashRedirect: true`, explicit `maxDuration` for `/api/chat` and `/mcp`, identical routing on local & prod)
 - [ ] Deployed to **Vercel** + **Neon** (`DATABASE_URL` + Gemini key set in Vercel env vars; DB seeded)
 - [ ] Live link verified in **incognito window** (sign up, order, cancel, live SSE, Hinglish, weather, voice, group order)
