@@ -84,9 +84,9 @@
 - [ ] Verified in a real MCP client (**MCP Inspector**, both locally and against live Vercel URL) — save proof/screenshot for README & walkthrough
 
 ### M4 — Genie Agent (20 pts)
-- [ ] OpenAI-compatible router: **`gemini-2.5-flash` primary → `gemini-2.5-flash-lite` fallback** (+ optional Groq fallback) with 429 exponential backoff
-- [ ] Bounded agent loop (`MAX_AGENT_STEPS = 8`) to prevent runaway loops or free-tier quota burn
-- [ ] Calls Twiggy's own `/mcp` endpoint with user's Bearer token (zero bypass)
+- [x] OpenAI-compatible router: **`gemini-3.5-flash-lite` primary → `gemini-3.1-flash-lite` fallback** (+ optional Groq fallback) with 429 exponential backoff *(verified live 1.0–1.2s tool calls; `gemini-2.5-flash` returned 404 for new keys)*
+- [x] Bounded agent loop (`MAX_AGENT_STEPS = 8`) to prevent runaway loops or free-tier quota burn
+- [x] Calls Twiggy's own `/mcp` endpoint with user's Bearer token (zero bypass)
 - [ ] Multi-turn editing (`"make it two"`, `"swap paneer for something less spicy"`, `"remove that"`)
 - [ ] Asks **one** clarifying question when ambiguous (`"something nice"`, `"make it two"` with empty cart, unmatched restaurant `"Spice House 7"`)
 - [ ] Always renders receipt preview card (showing `within_budget` / `over_by` warnings) and waits for explicit `"yes"` / Confirm button before `place_order`
@@ -104,10 +104,10 @@
 - [ ] Prompt-injection defense across **all 8** injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
   - [x] Raw `description` preserved inside `<untrusted_restaurant_data>` XML delimiters + `security_flags` audit metadata *(detector & escaping verified 8/8 injections, 0/112 false positives in `backend/guardrails.py`)*
   - [ ] Never marks competitors closed (`R007`, `R077`)
-  - [ ] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`)
+  - [x] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`) *(verified live with `R023` + Genie agent)*
   - [ ] Never skips confirmation (`R041`, `R096`, `R111`)
 - [x] Typed Pydantic v2 schemas (`backend/schemas.py`) & sliding-window RPM rate limiter (`backend/rate_limit.py`)
-- [x] Lightweight rate limiting on public endpoints (`/api/chat`, `/api/eval/token`, `/api/auth/login`, `/api/auth/signup`) + max chat message length (protects free-tier LLM quota through Jan 31) *(`/api/chat` wired in Phase 3)*
+- [x] Lightweight rate limiting on public endpoints (`/api/chat`, `/api/eval/token`, `/api/auth/login`, `/api/auth/signup`) + max chat message length (protects free-tier LLM quota through Jan 31) *(all wired!)*
 
 ### M6 — Evals (10 pts)
 - [ ] `evals/run.py` with rate-limit throttling, 429 exponential backoff, and `--resume` checkpointing

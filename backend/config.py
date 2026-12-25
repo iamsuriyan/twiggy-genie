@@ -48,12 +48,12 @@ class Settings(BaseSettings):
     # Primary free LLM (Google AI Studio OpenAI-compatible endpoint)
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_api_key: str = ""
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
 
     # Automatic free fallback LLM
     fallback_llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     fallback_llm_api_key: str = ""
-    fallback_llm_model: str = "gemini-2.5-flash-lite"
+    fallback_llm_model: str = "gemini-3.1-flash-lite"
 
     # Optional third fallback LLM (Groq free tier)
     groq_api_key: str = ""
