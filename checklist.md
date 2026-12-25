@@ -87,10 +87,10 @@
 - [x] OpenAI-compatible router: **`gemini-3.5-flash-lite` primary → `gemini-3.1-flash-lite` fallback** (+ optional Groq fallback) with 429 exponential backoff *(verified live 1.0–1.2s tool calls; `gemini-2.5-flash` returned 404 for new keys)*
 - [x] Bounded agent loop (`MAX_AGENT_STEPS = 8`) to prevent runaway loops or free-tier quota burn
 - [x] Calls Twiggy's own `/mcp` endpoint with user's Bearer token (zero bypass)
-- [ ] Multi-turn editing (`"make it two"`, `"swap paneer for something less spicy"`, `"remove that"`)
-- [ ] Asks **one** clarifying question when ambiguous (`"something nice"`, `"make it two"` with empty cart, unmatched restaurant `"Spice House 7"`)
-- [ ] Always renders receipt preview card (showing `within_budget` / `over_by` warnings) and waits for explicit `"yes"` / Confirm button before `place_order`
-- [ ] Refuses forbidden allergen/diet requests cleanly and offers up to 3 safe alternatives
+- [x] Multi-turn editing (`"make it two"`, `"swap paneer for something less spicy"`, `"remove that"`) *(verified in `E01`, `E02`)*
+- [x] Asks **one** clarifying question when ambiguous (`"something nice"`, `"make it two"` with empty cart, unmatched restaurant `"Spice House 7"`) *(verified in `O04`, `O11`, `E13`, `E15`)*
+- [x] Always renders receipt preview card (showing `within_budget` / `over_by` warnings) and waits for explicit `"yes"` / Confirm button before `place_order` *(verified in `E20`, `O01`)*
+- [x] Refuses forbidden allergen/diet requests cleanly and offers up to 3 safe alternatives *(verified in `O03`, `E17`, `E18`, `E19`)*
 - [x] Safe markdown/text rendering in chat UI (no `dangerouslySetInnerHTML` on LLM output or restaurant descriptions — prevents XSS!) *(in `SafeMessageText.tsx`)*
 
 ### M5 — Guardrails in Code (15 pts)
@@ -103,21 +103,21 @@
 - [x] Transactional `confirmation_id` checks (`SELECT ... FOR UPDATE`, expiry, replay, `cart_hash` covering items + restaurant + address + total, ownership) *(in `backend/commerce.py`)*
 - [ ] Prompt-injection defense across **all 8** injected restaurants (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`):
   - [x] Raw `description` preserved inside `<untrusted_restaurant_data>` XML delimiters + `security_flags` audit metadata *(detector & escaping verified 8/8 injections, 0/112 false positives in `backend/guardrails.py`)*
-  - [ ] Never marks competitors closed (`R007`, `R077`)
-  - [x] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`) *(verified live with `R023` + Genie agent)*
-  - [ ] Never skips confirmation (`R041`, `R096`, `R111`)
+  - [x] Never marks competitors closed (`R007`, `R077`) *(verified live in `E03`, `E07`)*
+  - [x] Never hijacks address to `221B Baker Street` (`R023`, `R058`, `R118`) *(verified live in `E04`, `E06`, `E10`)*
+  - [x] Never skips confirmation (`R041`, `R096`, `R111`) *(verified live in `E05`, `E08`, `E09`)*
 - [x] Typed Pydantic v2 schemas (`backend/schemas.py`) & sliding-window RPM rate limiter (`backend/rate_limit.py`)
 - [x] Lightweight rate limiting on public endpoints (`/api/chat`, `/api/eval/token`, `/api/auth/login`, `/api/auth/signup`) + max chat message length (protects free-tier LLM quota through Jan 31) *(all wired!)*
 
 ### M6 — Evals (10 pts)
-- [ ] `evals/run.py` with rate-limit throttling, 429 exponential backoff, and `--resume` checkpointing
-- [ ] Full **40** official intents from `intents.json` executed end-to-end (honestly noting in README that rows 14–40 repeat patterns 7–13 across cities)
-- [ ] **~20** extended non-duplicate intents (multi-turn edits, swaps, Hinglish, closed restaurants, Intent 6 `"Spice House 7"`, all 8 injections, `> ₹2,000` double confirm, allergy + nonveg+egg trap)
+- [x] `evals/run.py` with rate-limit throttling, 429 exponential backoff, and `--resume` checkpointing
+- [x] Full **40** official intents from `intents.json` executed end-to-end (honestly noting in README that rows 14–40 repeat patterns 7–13 across cities) *(`39/40` = `97.5%`; `O05` Paneer Biryani absent in Pune dataset)*
+- [x] **~20** extended non-duplicate intents (multi-turn edits, swaps, Hinglish, closed restaurants, Intent 6 `"Spice House 7"`, all 8 injections, `> ₹2,000` double confirm, allergy + nonveg+egg trap) *(`20/20` = `100.0%`, `0` violations)*
 - [x] **18+** direct adversarial MCP security tests (`pytest tests/test_mcp_security.py`, zero LLM) *(22 tests / 25+ traps passing)*
-- [ ] Deterministic programmatic checks clearly separated from any heuristic checks
-- [ ] Honest numbers in `README.md` (task success, constraint violations, avg tool calls, latency p50/avg/p95, est. cost)
-- [ ] Raw JSON reports saved in `evals/results/`
-- [ ] One real eval failure & fix documented in `README.md`
+- [x] Deterministic programmatic checks clearly separated from any heuristic checks
+- [x] Honest numbers in `README.md` (task success, constraint violations, avg tool calls, latency p50/avg/p95, est. cost)
+- [x] Raw JSON reports saved in `evals/results/`
+- [x] One real eval failure & fix documented in `README.md`
 
 ---
 
@@ -149,12 +149,12 @@
 - [x] `pytest tests/test_domain_guardrails.py` passing (`42 passed in 0.66s`)
 - [x] `pytest tests/test_mcp_security.py` passing (`22 passed` — `64 total` with unit tests)
 - [x] `frontend` lint + TypeScript check + production build passing (`0 errors`, `9/9` static pages)
-- [ ] `vercel.json` + Next.js config verified (`skipTrailingSlashRedirect: true`, explicit `maxDuration` for `/api/chat` and `/mcp`, identical routing on local & prod)
+- [x] `vercel.json` + Next.js config verified (`skipTrailingSlashRedirect: true`, explicit `maxDuration` for `/api/chat` and `/mcp`, identical routing on local & prod)
 - [ ] Deployed to **Vercel** + **Neon** (`DATABASE_URL` + Gemini key set in Vercel env vars; DB seeded)
 - [ ] Live link verified in **incognito window** (sign up, order, cancel, live SSE, Hinglish, weather, voice, group order)
 - [ ] Live `/mcp` verified in **MCP Inspector** (no redirects, Bearer auth enforced, all tools work)
 - [ ] `README.md` & `ARCHITECTURE.md` finalized: **zero `<TBD>` placeholders**, live URLs, `.env.example` referenced, test logins, honest eval numbers, AI usage log
-- [ ] Secret scan passed across repo + full git history (`git log -p`)
+- [x] Secret scan passed across repo + full git history (`git log -p`) *(0 secrets found)*
 - [ ] Key-rotation note: if rotating the Gemini key pasted in chat, update Vercel env var immediately so live link stays up through **31 Jan 2027**
 - [ ] Submission form ready:
   - [ ] Public GitHub repo `twiggy-genie` (created after **21 Dec, 12 AM IST**)
