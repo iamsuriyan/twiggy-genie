@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  CloudSun,
   History,
   Loader2,
   Plus,
@@ -20,6 +21,7 @@ import { OrderTimeline } from "@/components/OrderTimeline";
 import { PreviewConfirmCard } from "@/components/PreviewConfirmCard";
 import { SafeMessageText } from "@/components/SafeMessageText";
 import { ToolTrace } from "@/components/ToolTrace";
+import { VoiceButtons, speakText } from "@/components/VoiceControls";
 import { ApiError, apiFetch, streamPostSSE } from "@/lib/api";
 import type {
   CartState,
@@ -49,12 +51,19 @@ export default function GenieWorkspacePage() {
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(false);
   const [liveTrace, setLiveTrace] = useState<ToolTraceEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [confirmedIds, setConfirmedIds] = useState<Set<string>>(new Set());
 
   const [prefs, setPrefs] = useState<PastPreferences | null>(null);
+  const [contextual, setContextual] = useState<{
+    headline: string;
+    reason: string;
+    prompt: string;
+    weather?: { temp_c: number | null; condition: string } | null;
+  } | null>(null);
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
@@ -69,9 +78,22 @@ export default function GenieWorkspacePage() {
     apiFetch<{ sessions: { id: string; title: string; updated_at: string }[] }>("/api/chat/sessions")
       .then((d) => setSessions(d.sessions))
       .catch(() => {});
-    apiFetch<PastPreferences>("/api/preferences")
-      .then((d) => setPrefs(d))
-      .catch(() => {});
+    apiFetch<{
+      headline: string;
+      reason: string;
+      prompt: string;
+      weather?: { temp_c: number | null; condition: string } | null;
+      preferences: PastPreferences;
+    }>("/api/suggestions")
+      .then((d) => {
+        setContextual({ headline: d.headline, reason: d.reason, prompt: d.prompt, weather: d.weather });
+        setPrefs(d.preferences);
+      })
+      .catch(() => {
+        apiFetch<PastPreferences>("/api/preferences")
+          .then((d) => setPrefs(d))
+          .catch(() => {});
+      });
     apiFetch<{ orders: OrderRecord[] }>("/api/orders?limit=5")
       .then((d) => {
         const running = d.orders.find(
@@ -82,13 +104,16 @@ export default function GenieWorkspacePage() {
       .catch(() => {});
   }, [user]);
 
+  const activeOrderId = activeOrder?.order_id;
+  const activeOrderStatus = activeOrder?.status;
+
   // G3: Live SSE order tracking pushed directly into chat workspace
   useEffect(() => {
-    if (!activeOrder || activeOrder.status === "DELIVERED" || activeOrder.status === "CANCELLED") {
+    if (!activeOrderId || activeOrderStatus === "DELIVERED" || activeOrderStatus === "CANCELLED") {
       sseRef.current?.close();
       return;
     }
-    const es = new EventSource(`/api/orders/${activeOrder.order_id}/stream`, {
+    const es = new EventSource(`/api/orders/${activeOrderId}/stream`, {
       withCredentials: true,
     });
     sseRef.current = es;
@@ -105,7 +130,7 @@ export default function GenieWorkspacePage() {
       es.close();
     };
     return () => es.close();
-  }, [activeOrder?.order_id, activeOrder?.status]);
+  }, [activeOrderId, activeOrderStatus]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -162,6 +187,7 @@ export default function GenieWorkspacePage() {
                 },
               ]);
               setLiveTrace([]);
+              if (ttsEnabled && done.reply) speakText(done.reply);
               if (done.placed_order) setActiveOrder(done.placed_order);
               apiFetch<{ sessions: { id: string; title: string; updated_at: string }[] }>(
                 "/api/chat/sessions"
@@ -181,7 +207,7 @@ export default function GenieWorkspacePage() {
         setLiveTrace([]);
       }
     },
-    [sending, sessionId, setCart, refreshCart]
+    [sending, sessionId, setCart, refreshCart, ttsEnabled]
   );
 
   async function loadSession(id: string) {
@@ -398,6 +424,32 @@ export default function GenieWorkspacePage() {
                     </p>
                   </div>
 
+                  {/* Bonus: Weather & IST time-of-day contextual suggestion */}
+                  {contextual && (
+                    <button
+                      type="button"
+                      onClick={() => sendMessage(contextual.prompt)}
+                      className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[var(--line)] bg-[#f4eee4]/80 px-4 py-3 text-left hover:border-[var(--accent)]/50 transition cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white border border-[var(--line)] text-[var(--accent)]">
+                          <CloudSun className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-[var(--ink)] truncate">
+                            {contextual.headline}
+                          </div>
+                          <div className="text-[12px] text-[var(--ink-muted)] truncate">
+                            {contextual.reason}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono-tech text-[10px] uppercase tracking-wider text-[var(--accent)] shrink-0">
+                        Try →
+                      </span>
+                    </button>
+                  )}
+
                   {/* G2 Past order memory quick chip */}
                   {prefs?.has_history && prefs.usual && (
                     <button
@@ -539,6 +591,15 @@ export default function GenieWorkspacePage() {
                 disabled={sending}
                 placeholder='Ask Genie… e.g. "make it two", "swap paneer for something milder"'
                 className="flex-1 bg-transparent px-1.5 text-[14px] outline-none placeholder:text-[var(--ink-subtle)]"
+              />
+              <VoiceButtons
+                disabled={sending}
+                ttsEnabled={ttsEnabled}
+                onToggleTts={() => setTtsEnabled((v) => !v)}
+                onTranscript={(text) => {
+                  setInput(text);
+                  sendMessage(text);
+                }}
               />
               <button
                 type="submit"

@@ -10,7 +10,7 @@ from backend.config import get_settings
 from backend.db import ping_db
 from backend.guardrails import GuardrailError
 from backend.mcp_server import register_mcp_routes
-from backend.routers import auth, chat, commerce, eval_token
+from backend.routers import auth, chat, commerce, eval_token, group, suggestions
 
 
 def create_app() -> FastAPI:
@@ -57,6 +57,8 @@ def create_app() -> FastAPI:
     app.include_router(eval_token.router)
     app.include_router(commerce.router)
     app.include_router(chat.router)
+    app.include_router(suggestions.router)
+    app.include_router(group.router)
     register_mcp_routes(app)
 
     return app

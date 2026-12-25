@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Loader2, Plus, Search, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, Loader2, Plus, Search, ShieldAlert, Users, X } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/components/AuthContext";
 import { AllergenTags, FssaiDot, JainPill, SpiceMeter } from "@/components/DietaryBadge";
@@ -175,7 +175,7 @@ export default function RestaurantsPage() {
       {selected && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-[1px]">
           <div className="w-full max-w-[520px] h-full bg-[var(--bg)] border-l border-[var(--line)] flex flex-col shadow-2xl">
-            <div className="flex items-start justify-between border-b border-[var(--line)] bg-[var(--surface)] px-5 py-4">
+            <div className="flex items-start justify-between border-b border-[var(--line)] bg-[var(--surface)] px-5 py-4 gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono-tech text-[10px] text-[var(--ink-subtle)]">{selected.id}</span>
@@ -191,6 +191,29 @@ export default function RestaurantsPage() {
                 <p className="text-[12.5px] text-[var(--ink-muted)]">
                   {selected.cuisine} · {selected.city} · ETA {selected.eta_minutes}m
                 </p>
+                {selected.is_open && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const g = await apiFetch<{ code: string }>("/api/group", {
+                          method: "POST",
+                          body: JSON.stringify({ restaurant_id: selected.id }),
+                        });
+                        router.push(`/group/${g.code}`);
+                      } catch (err) {
+                        setToast({
+                          kind: "err",
+                          msg: err instanceof ApiError ? err.message : "Could not start group order.",
+                        });
+                      }
+                    }}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-1 text-[11.5px] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    <Users className="h-3 w-3" />
+                    Start group order link
+                  </button>
+                )}
               </div>
               <button
                 type="button"

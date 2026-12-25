@@ -129,10 +129,10 @@
 ---
 
 ## 4. Bonus Features (+30 pts — All In Scope)
-- [ ] **Hinglish ordering** (prompt support + quick chips + Hinglish allergen/diet/qty phrases like *"bina peanut ke"*, *"sirf veg"*, *"thoda kam teekha"*, *"do plate kar do"*)
-- [ ] **Weather & time-of-day suggestions** (Open-Meteo API — no key; 30-min cache per city + graceful fallback to IST time-of-day if API fails)
-- [ ] **Voice ordering** (browser-native Web Speech API STT + TTS read-back, graceful fallback/disabled tooltip on unsupported browsers)
-- [ ] **Group orders** (`/group/[code]` shared link where friends join & add items under **each friend's own diet/allergen guardrails**; finalizing still requires `preview_order` → `confirmation_id` + `> ₹2,000` check)
+- [x] **Hinglish ordering** (prompt support + quick chips + Hinglish allergen/diet/qty phrases like *"bina peanut ke"*, *"sirf veg"*, *"thoda kam teekha"*, *"do plate kar do"*)
+- [x] **Weather & time-of-day suggestions** (Open-Meteo API — no key; 30-min cache per city + graceful fallback to IST time-of-day if API fails)
+- [x] **Voice ordering** (browser-native Web Speech API STT + TTS read-back, graceful fallback/disabled tooltip on unsupported browsers)
+- [x] **Group orders** (`/group/[code]` shared link where friends join & add items under **each friend's own diet/allergen guardrails**; finalizing still requires `preview_order` → `confirmation_id` + `> ₹2,000` check)
 
 ---
 
