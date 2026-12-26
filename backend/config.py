@@ -55,14 +55,23 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gemini-3.5-flash-lite"
 
-    # Second free LLM
+    # Second free LLM. Several models may be listed, tried in order: each has its own free quota.
     fallback_llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     fallback_llm_api_key: str = ""
-    fallback_llm_model: str = "gemini-3.1-flash-lite"
+    fallback_llm_model: str = "gemini-3.1-flash-lite,gemini-3-flash-preview"
 
     # Optional last fallback LLM (Groq free tier)
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
+
+    # Speech, through Gemini's own API. Uses LLM_API_KEY unless VOICE_API_KEY is set. Models are tried
+    # in order, those with a large free quota first (2.5 Flash-Lite allows only 20 requests a day). Chat's main
+    # model comes after its fallback, so voice rarely eats into it.
+    voice_api_key: str = ""
+    voice_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    voice_transcribe_models: str = "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-3-flash-preview,gemini-2.5-flash-lite"
+    voice_speak_models: str = "gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts,gemini-3.1-flash-tts-preview"
+    voice_name: str = "Kore"
 
     # Order lifecycle simulator
     order_stage_seconds: int = 15
@@ -88,6 +97,7 @@ class Settings(BaseSettings):
     rate_limit_eval_token_rpm: int = 60
     rate_limit_mcp_rpm: int = 300
     rate_limit_group_rpm: int = 120
+    rate_limit_voice_rpm: int = 20
 
     # Set only when self-hosting behind one reverse proxy that appends X-Forwarded-For.
     trust_proxy_headers: bool = False
@@ -100,6 +110,13 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_db(cls, value: str) -> str:
         return normalize_database_url(value) if value else ""
+
+    @property
+    def voice_key(self) -> str:
+        if self.voice_api_key:
+            return self.voice_api_key
+        # The chat key only works for speech when it is a Google one.
+        return self.llm_api_key if "googleapis.com" in self.llm_base_url else ""
 
     @property
     def is_production(self) -> bool:

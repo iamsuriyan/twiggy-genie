@@ -188,6 +188,18 @@ export interface ToolTraceEntry {
   latency_ms: number;
   security_flags: string[];
   summary: string;
+  /** The dishes the reply suggested, kept on the turn's last call. */
+  dishes?: SuggestedDish[];
+}
+
+export interface SuggestedDish {
+  id: string;
+  name: string;
+  price: number;
+  veg_type: DishSummary["veg_type"];
+  rating: number;
+  restaurant_id: string;
+  restaurant_name: string;
 }
 
 export interface ChatMessageItem {

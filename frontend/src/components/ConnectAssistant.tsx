@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Trash2 } from "lucide-react";
+import { Check, Copy, KeyRound } from "lucide-react";
+import { Section } from "@/components/Section";
+import { Alert, Button } from "@/components/ui";
 import { ApiError, apiFetch } from "@/lib/api";
 
 interface McpToken {
@@ -56,68 +58,60 @@ export function ConnectAssistant() {
     );
 
   return (
-    <section className="card-surface rounded-2xl p-6 sm:p-7 space-y-4">
-      <div className="space-y-1">
-        <h2 className="font-display text-xl font-medium">Connect an AI assistant</h2>
-        <p className="text-[13px] text-[var(--ink-muted)]">
-          Order from Claude, Cursor or any MCP client. It gets your diet, allergen and confirmation rules, and cannot
-          change them.
-        </p>
-      </div>
-
-      {error && (
-        <p className="rounded-lg border border-[var(--nonveg)]/25 bg-[var(--nonveg-soft)] px-3.5 py-2.5 text-[13px] text-[var(--nonveg)]">
-          {error}
-        </p>
-      )}
+    <Section
+      title="Other AI assistants"
+      description="Order from Claude, Cursor or any assistant that supports MCP. Your food rules and the bill check still apply."
+    >
+      {error && <Alert tone="error">{error}</Alert>}
 
       {config && (
-        <div className="space-y-2 rounded-xl border border-[var(--shield)]/25 bg-[var(--shield-soft)] p-3.5">
-          <p className="text-[12.5px] font-medium">
-            Copy this into your assistant&apos;s MCP settings now. The token is not shown again.
-          </p>
-          <pre className="overflow-x-auto rounded-lg bg-[var(--surface)] p-3 font-mono-tech text-[11px]">{config}</pre>
-          <button
-            type="button"
+        <div className="space-y-3 rounded-lg border border-brand-line bg-brand-soft p-4">
+          <p className="text-sm font-medium">Copy this into your assistant&apos;s MCP settings now. It is shown only once.</p>
+          <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-xs leading-relaxed">{config}</pre>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() =>
               navigator.clipboard
-                ?.writeText(config)
+                .writeText(config)
                 .then(() => setCopied(true))
-                .catch(() => setError("Couldn't copy. Select the text above instead."))
+                .catch(() => setError("Could not copy. Select the text above instead."))
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-medium cursor-pointer"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[var(--veg)]" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? <Check className="size-4 text-veg" aria-hidden /> : <Copy className="size-4" aria-hidden />}
             {copied ? "Copied" : "Copy settings"}
-          </button>
+          </Button>
         </div>
       )}
 
-      {tokens.map((t) => (
-        <div key={t.id} className="flex items-center justify-between border-b border-[var(--line)] pb-2 text-[12.5px]">
-          <span className="text-[var(--ink-muted)]">
-            Created {formatDate(t.created_at)}
-            {t.expires_at && ` · expires ${formatDate(t.expires_at)}`}
-          </span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                await apiFetch(`/api/mcp-tokens/${t.id}`, { method: "DELETE" });
-                setNewToken(null);
-              })
-            }
-            className="inline-flex items-center gap-1 text-[var(--nonveg)] disabled:opacity-50 cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Revoke
-          </button>
-        </div>
-      ))}
+      {tokens.length > 0 && (
+        <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+          {tokens.map((t) => (
+            <li key={t.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <span>
+                Added {formatDate(t.created_at)}
+                {t.expires_at && <span className="text-muted">, works until {formatDate(t.expires_at)}</span>}
+              </span>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await apiFetch(`/api/mcp-tokens/${t.id}`, { method: "DELETE" });
+                    setNewToken(null);
+                  })
+                }
+              >
+                Disconnect
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
 
-      <button
-        type="button"
+      <Button
+        variant="secondary"
         disabled={busy}
         onClick={() =>
           run(async () => {
@@ -126,11 +120,10 @@ export function ConnectAssistant() {
             setCopied(false);
           })
         }
-        className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-4 py-2.5 text-[13px] font-semibold text-[#faf7f2] hover:bg-[var(--accent)] disabled:opacity-50 cursor-pointer"
       >
-        <KeyRound className="h-4 w-4" />
-        Create connection
-      </button>
-    </section>
+        <KeyRound className="size-4" aria-hidden />
+        Connect an assistant
+      </Button>
+    </Section>
   );
 }

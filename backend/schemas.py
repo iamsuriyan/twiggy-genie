@@ -114,6 +114,10 @@ class ChatRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, max_length=64)
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+
+
 class GroupCreateRequest(BaseModel):
     restaurant_id: str = Field(..., min_length=1, max_length=16)
 

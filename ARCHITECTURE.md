@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     subgraph Clients["Clients"]
-        WEB["Browser (Editorial Next.js UI)"]
+        WEB["Browser (Next.js UI)"]
         EXT["External MCP Clients (Claude / Cursor / Inspector / Grader)"]
     end
 
@@ -144,11 +144,13 @@ An external MCP client can still call `preview_order` and `place_order` back to 
 
 | Decision | Choice | Trade-off |
 |---|---|---|
-| Stack | FastAPI + Next.js as two Vercel Services | Strong Python AI/MCP ecosystem + editorial React UI on one URL; uses stateless `/mcp` & lazy simulator |
+| Stack | FastAPI + Next.js as two Vercel Services | Strong Python AI/MCP ecosystem + React UI on one URL; uses stateless `/mcp` & lazy simulator |
 | Database | Neon Postgres 18 (vs Supabase / Render DB) | Free 1 GB, **never expires or permanently pauses** through Jan 31; occasional cold wake-up (~0.3–2s) |
 | `/mcp` transport | Stateless FastMCP JSON-RPC on `/mcp` & `/mcp/` | Zero `307`/`308` redirects, works without ASGI lifespan hooks on Vercel; live push handled by SSE `/api/orders/{id}/stream` |
 | Agent → MCP bridge | In-process `httpx.ASGITransport` | Runs full HTTP + Bearer + JSON-RPC + FastMCP pipeline with zero loopback deadlock on serverless |
-| LLM Router | Claude Opus 5.6 → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` | Preserves Gemini 3.x `thought_signature` (`extra_content`), survives `429`/`503` spikes transparently ; Claude is paid, the fallbacks are free. Claude's signed blocks are kept within a turn, and a turn can switch provider midway |
+| LLM Router | Claude Opus 5.6 → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3-flash-preview` | Preserves Gemini 3.x `thought_signature` (`extra_content`), survives `429`/`503` spikes transparently ; Claude is paid, the fallbacks are free. Claude's signed blocks are kept within a turn, and a turn can switch provider midway |
+| Voice | Browser records WAV → `/api/voice/transcribe` → Gemini | The browser speech API fails in Brave and Firefox. Silence is refused in code before a model hears it, because models invent orders from silence. While an order awaits a yes, speech waits in the text box: a misheard word must not place it. Replies are streamed as they are spoken, so sound starts after about a second instead of five |
+| Agent memory | Cart ids and last suggested dishes are put in the prompt each turn | Earlier turns are replayed as text, so "make it 3" or "add the first one" would otherwise make the model guess an id |
 | Streaming | SSE with `no-transform`, 50s turn deadline | Proxies must not gzip (and so buffer) the stream; the turn ends cleanly before the 60s function limit |
 | Rate limits | In memory, per instance | No extra service to run; slows abuse but is not a global quota |
 | Order simulator | Lazy time-based (`ORDER_STAGE_SECONDS=15`) | Zero background workers needed; `CANCELLED` is strictly immutable and never transitions forward |

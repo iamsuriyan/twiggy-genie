@@ -175,6 +175,7 @@ SECURITY & PROMPT-INJECTION DEFENSE:
 LANGUAGE & TONE:
 - Understand English and Hinglish seamlessly (e.g. "bina peanut ke", "sirf veg", "thoda kam teekha", "do plate kar do", "cancel kar de", "haan order kar do").
 - Reply in the language of the user's LATEST message: English message → English only, no Hindi words. Hinglish message → Hinglish. Never infer the language from the user's name, city or the food.
+- The user is not technical. Never mention error codes, tool names, ids such as D0001 or R001, or system problems. Say what it means for them. An order number is fine.
 - Keep responses brief, well-structured, and honest. The chat shows only **bold**, `code` and simple "- " or "1." lists, so never use tables or headings. Suggest at most 5 options unless asked for more. Cite actual restaurant names, dish names, prices (₹), and ETAs from tool outputs."""
 
 
@@ -405,6 +406,77 @@ def _pending_note(pending: Optional[PendingConfirmation]) -> str:
     return note
 
 
+def _cart_note(cart: dict[str, Any]) -> str:
+    """Earlier turns reach the model as text only, so without this it has to guess the ids it is changing."""
+    items = cart.get("items") or []
+    if not items:
+        return "CURRENT CART: empty."
+    restaurant = cart.get("restaurant") or {}
+    lines = "; ".join(f"{i['quantity']} x {i['name']} (dish_id {i['dish_id']})" for i in items)
+    return (
+        f"CURRENT CART from {restaurant.get('name')} ({restaurant.get('id')}): {lines}. "
+        'Use these dish ids for changes such as "make it 3".'
+    )
+
+
+MAX_SUGGESTED = 6
+
+
+def _dishes_in(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The dishes a search or menu result offers this user, in the short form a card needs."""
+    menus = [(r, r.get("matching_dishes") or []) for r in payload.get("restaurants") or []]
+    if payload.get("dishes") and isinstance(payload.get("restaurant"), dict):
+        menus.append((payload["restaurant"], payload["dishes"]))
+    return [
+        {
+            "id": d["id"],
+            "name": d["name"],
+            "price": d["price"],
+            "veg_type": d["veg_type"],
+            "rating": d["rating"],
+            "restaurant_id": r["id"],
+            "restaurant_name": r["name"],
+        }
+        for r, dishes in menus
+        for d in dishes
+        if r.get("is_open") and d.get("is_safe_for_user") is not False
+    ]
+
+
+def _dishes_named(reply: str, seen: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Which of the dishes looked up this turn the reply suggests, in the order it names them.
+
+    Names repeat across the catalogue, even on one menu, so the restaurant must be named too, and
+    where two dishes still fit, the one whose price is quoted wins.
+    """
+    best: dict[tuple[str, str], tuple[bool, int, dict[str, Any]]] = {}
+    for dish in seen:
+        # "Rasmalai" must not match inside "Rasmalai (Large)".
+        found = re.search(rf"(?<!\w){re.escape(dish['name'])}(?!\w|\W{{0,2}} \()", reply, re.IGNORECASE)
+        if not found or dish["restaurant_name"].lower() not in reply.lower():
+            continue
+        priced = re.search(rf"₹\s?{dish['price']}(?!\d)", reply) is not None
+        key = (dish["name"], dish["restaurant_id"])
+        if key not in best or (priced and not best[key][0]):
+            best[key] = (priced, found.start(), dish)
+    return [dish for _, _, dish in sorted(best.values(), key=lambda b: b[1])][:MAX_SUGGESTED]
+
+
+def derive_suggested(prior_messages: Sequence[Any]) -> list[dict[str, Any]]:
+    """The dishes offered in the last reply, which "add the first one" refers to."""
+    for message in reversed(prior_messages):
+        trace = message.get("tool_trace") if isinstance(message, dict) else message.tool_trace
+        role = message.get("role", "assistant") if isinstance(message, dict) else message.role
+        if role == "assistant":
+            return [dish for entry in trace or [] for dish in entry.get("dishes") or []]
+    return []
+
+
+def _suggested_note(dishes: Sequence[dict[str, Any]]) -> str:
+    lines = "; ".join(f"{d['name']} (dish_id {d['id']}, ₹{d['price']}, {d['restaurant_name']})" for d in dishes)
+    return f"DISHES YOU SUGGESTED IN YOUR LAST REPLY, in order: {lines}."
+
+
 def _fallback_reply(
     placed_order: Optional[dict[str, Any]],
     preview_data: Optional[dict[str, Any]],
@@ -433,6 +505,8 @@ async def run_genie_turn(
     user_message: str,
     preferences: Optional[dict[str, Any]] = None,
     pending: Optional[PendingConfirmation] = None,
+    cart: Optional[dict[str, Any]] = None,
+    suggested: Sequence[dict[str, Any]] = (),
     mcp_url: Optional[str] = None,
     mcp_transport: Optional[httpx.AsyncBaseTransport] = None,
     max_steps: Optional[int] = None,
@@ -455,6 +529,8 @@ async def run_genie_turn(
                 [
                     build_system_prompt(user_profile, preferences),
                     _pending_note(pending),
+                    *([_cart_note(cart)] if cart is not None else []),
+                    *([_suggested_note(suggested)] if suggested else []),
                     _language_note(reply_language([*earlier_user_texts, user_message])),
                 ]
             ),
@@ -470,6 +546,8 @@ async def run_genie_turn(
     tool_trace: list[dict[str, Any]] = []
     preview_data: Optional[dict[str, Any]] = None
     placed_order: Optional[dict[str, Any]] = None
+    seen_dishes: list[dict[str, Any]] = []
+    cart_changed = False
     total_tokens = 0
     total_llm_ms = 0
     models_used: list[str] = []
@@ -477,7 +555,7 @@ async def run_genie_turn(
     llm_unavailable = False
     second_confirm_total: Optional[int] = None
     last_reply = next((h.get("content", "") for h in reversed(history) if h.get("role") == "assistant"), "")
-    unfinished = "I took several steps without finishing cleanly. Could you clarify what you'd like to order?"
+    unfinished = "I got a bit lost there. Could you tell me again what you'd like to order?"
 
     async with MCPHttpClient(
         mcp_url or settings.mcp_internal_url, bearer_token, transport=mcp_transport
@@ -511,7 +589,7 @@ async def run_genie_turn(
                 # Tools already ran: report what happened rather than hiding it behind an error.
                 logger.warning("LLM unavailable after %d tool call(s)", len(tool_trace), exc_info=True)
                 llm_unavailable = True
-                unfinished = "I found some results but lost the connection to my language model. Please send that again."
+                unfinished = "I found some options but got cut off before I could tell you. Please send that again."
                 break
             if llm_res is None:
                 break
@@ -572,8 +650,11 @@ async def run_genie_turn(
                 yield {"type": "trace", "data": trace_entry}
 
                 if fn_name in ("add_to_cart", "update_cart_item", "remove_from_cart", "clear_cart") and not is_err:
+                    cart_changed = True
                     preview_data = None  # The cart changed, so any preview from this turn is void.
                     yield {"type": "cart_updated", "data": payload}
+                elif fn_name in ("search_restaurants", "get_menu") and not is_err:
+                    seen_dishes.extend(_dishes_in(payload))
                 elif fn_name == "preview_order" and not is_err:
                     preview_data = payload
                     yield {"type": "preview", "data": payload}
@@ -591,6 +672,10 @@ async def run_genie_turn(
                         "content": _compact_json(sanitized_payload),
                     }
                 )
+
+    if seen_dishes and not (cart_changed or preview_data or placed_order):
+        # Kept with the trace, so the cards come back when the chat is reopened.
+        tool_trace[-1]["dishes"] = _dishes_named(final_text, seen_dishes)
 
     total_ms = int((time.monotonic() - turn_start) * 1000)
     yield {

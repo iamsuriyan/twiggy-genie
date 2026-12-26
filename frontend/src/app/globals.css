@@ -1,89 +1,224 @@
 @import "tailwindcss";
+/* These include the subsets that hold the rupee sign and Devanagari. */
+@import "@fontsource-variable/anek-latin/wdth.css";
+@import "@fontsource-variable/anek-devanagari/wdth.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 
-:root {
-  --bg: #faf7f2;
-  --surface: #ffffff;
-  --surface-warm: #f3ede3;
-  --surface-sunk: #efe8dc;
-  --ink: #191512;
-  --ink-muted: #665e55;
-  --ink-subtle: #8c8277;
-  --line: #e6dfd3;
-  --line-strong: #d5cbba;
-  --accent: #d94b28;
-  --accent-hover: #bc3d1e;
-  --accent-soft: #fdf0ec;
-  --veg: #1b7a43;
-  --veg-soft: #ebf6ef;
-  --egg: #b47412;
-  --egg-soft: #fcf5e7;
-  --nonveg: #b42318;
-  --nonveg-soft: #fceceb;
-  --shield: #245b43;
-  --shield-soft: #edf5f1;
-}
+/*
+ * Haldi yellow is the kitchen: headers, chosen things, the plates' background. Brinjal is for text
+ * and for the button to press. Green, amber and red always mean veg, egg and non-veg (or, for
+ * red and amber, stop and caution), so nothing else may use them.
+ */
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-transparent: transparent;
 
-@theme inline {
-  --font-display: var(--font-fraunces), Georgia, serif;
-  --font-sans: var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
-}
+  --color-canvas: #fff7df;
+  --color-surface: #ffffff;
+  --color-sunk: #fcebbd;
+  --color-line: #f1e3bb;
+  --color-line-strong: #d8c28a;
+  --color-ink: #2f0f28;
+  --color-muted: #634a5b;
+  --color-subtle: #775f6f;
 
-html,
-body {
-  background-color: var(--bg);
-  color: var(--ink);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
+  --color-brand: #5c1f50;
+  --color-brand-hover: #461439;
+  --color-brand-soft: #ffe7a0;
+  --color-brand-line: #f5c84c;
+  --color-brand-deep: #2f0f28;
 
-/* Tactile receipt edge perforation for preview_order confirmation cards */
-.receipt-edge {
-  background-image: radial-gradient(circle at 8px 0, var(--bg) 5px, transparent 5.5px);
-  background-size: 16px 10px;
-  background-repeat: repeat-x;
-}
+  --color-haldi: #ffc83a;
+  --color-haldi-deep: #f5b400;
 
-.receipt-shadow {
-  box-shadow:
-    0 1px 0 rgba(25, 21, 18, 0.04),
-    0 10px 28px -12px rgba(25, 21, 18, 0.12);
-}
+  --color-veg: #1b7a43;
+  --color-veg-soft: #e9f5ee;
+  --color-veg-line: #b5dcc5;
+  --color-egg: #a86a00;
+  --color-nonveg: #b42318;
+  --color-nonveg-soft: #fdeeec;
+  --color-nonveg-line: #f0c3be;
+  --color-caution: #7a4b00;
+  --color-caution-soft: #fff6e0;
+  --color-caution-line: #ecd49a;
+  --color-star: #d99100;
 
-.card-surface {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: 0 1px 2px rgba(25, 21, 18, 0.03);
-}
+  --font-sans: "Anek Latin Variable", "Anek Devanagari Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
 
-.font-display {
-  font-family: var(--font-display);
-}
+  /* Anek's i loses its dot at small sizes when it is heavier than this. */
+  --font-weight-semibold: 550;
 
-.font-mono-tech {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.1875rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 1.875rem;
+  --text-2xl: 2.25rem;
+  --text-2xl--line-height: 2.5rem;
 
-/* Subtle warm scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--line-strong);
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--ink-subtle);
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 22px;
+
+  --shadow-raised: 0 1px 2px rgb(29 23 32 / 0.06), 0 8px 24px -12px rgb(29 23 32 / 0.18);
+  --shadow-overlay: 0 24px 64px -16px rgb(29 23 32 / 0.35);
 }
 
-/* Subtle linen grain dot pattern on hero/canvas headers */
-.editorial-dots {
-  background-image: radial-gradient(rgba(25, 21, 18, 0.055) 1px, transparent 1px);
-  background-size: 18px 18px;
+@layer base {
+  html,
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: 760;
+    font-stretch: 112%;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  button,
+  select,
+  summary,
+  label:has(input) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-brand-line);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+/* Side sheets are native dialogs, so focus stays inside and Escape closes them. */
+.sheet {
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: none;
+  width: 100%;
+  max-width: var(--sheet-width, 420px);
+  color: inherit;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-overlay);
+}
+.sheet[data-side="left"] {
+  margin: 0 auto 0 0;
+}
+.sheet::backdrop {
+  background: rgb(29 23 32 / 0.45);
+}
+.sheet[open] {
+  animation: sheet-in 180ms ease-out;
+}
+.sheet[data-side="left"][open] {
+  animation-name: sheet-in-left;
+}
+@keyframes sheet-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@keyframes sheet-in-left {
+  from {
+    transform: translateX(-24px);
+    opacity: 0;
+  }
+}
+
+/* Genie. The lid rattles and steam rises only while it is working. */
+.genie-steam {
+  color: var(--color-haldi-deep);
+  opacity: 0;
+}
+.genie[data-mood="cooking"] .genie-steam {
+  opacity: 1;
+}
+.genie[data-mood="cooking"] .genie-steam path {
+  animation: steam 1.2s ease-in-out infinite;
+}
+.genie[data-mood="cooking"] .genie-steam path:nth-child(2) {
+  animation-delay: 0.3s;
+}
+.genie[data-mood="cooking"] .genie-lid {
+  transform-origin: 48px 40px;
+  animation: lid 0.5s ease-in-out infinite;
+}
+.genie-eyes {
+  transform-origin: 48px 58px;
+  animation: blink 5s infinite;
+}
+@keyframes steam {
+  50% {
+    transform: translateY(-4px);
+    opacity: 0.4;
+  }
+}
+@keyframes lid {
+  25% {
+    transform: translateY(-3px) rotate(-3deg);
+  }
+  75% {
+    transform: translateY(-3px) rotate(3deg);
+  }
+}
+@keyframes blink {
+  0%,
+  95%,
+  100% {
+    transform: none;
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+
+.skeleton {
+  border-radius: var(--radius-md);
+  background: var(--color-sunk);
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+@keyframes skeleton {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -1,3 +1,5 @@
+import { plainError, plainFieldError, plainStatusError } from "@/lib/errors";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -11,13 +13,8 @@ export class ApiError extends Error {
   }
 }
 
-interface ValidationIssue {
-  loc?: (string | number)[];
-  msg?: string;
-}
-
-/** Read the error shapes the API uses: guardrail errors, HTTPException details, and 422 lists. */
-async function toApiError(res: Response, fallback: string): Promise<ApiError> {
+/** Turn a failed response into an error whose message is fit to show anyone. `code` is for our own logic. */
+async function toApiError(res: Response): Promise<ApiError> {
   let body: Record<string, unknown> | null = null;
   try {
     body = await res.json();
@@ -26,21 +23,15 @@ async function toApiError(res: Response, fallback: string): Promise<ApiError> {
   }
   const detail = body?.detail;
   if (Array.isArray(detail)) {
-    const issue = detail[0] as ValidationIssue | undefined;
-    const field = String(issue?.loc?.at(-1) ?? "input").replaceAll("_", " ");
-    return new ApiError(res.status, "VALIDATION_ERROR", `Check ${field}: ${issue?.msg ?? "invalid value"}.`);
+    const field = String((detail[0] as { loc?: (string | number)[] } | undefined)?.loc?.at(-1) ?? "");
+    return new ApiError(res.status, "VALIDATION_ERROR", plainFieldError(field));
   }
   const source = (detail && typeof detail === "object" ? detail : body) as {
     code?: string;
-    message?: string;
     details?: Record<string, unknown>;
   } | null;
-  return new ApiError(
-    res.status,
-    source?.code || `HTTP_${res.status}`,
-    source?.message || fallback,
-    source?.details
-  );
+  const code = source?.code || `HTTP_${res.status}`;
+  return new ApiError(res.status, code, plainError(code, source?.details) ?? plainStatusError(res.status), source?.details);
 }
 
 let clockOffsetMs = 0;
@@ -58,7 +49,7 @@ async function request(path: string, init: RequestInit): Promise<Response> {
     return res;
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
-    throw new ApiError(0, "NETWORK", "Can't reach Twiggy. Check your connection and try again.");
+    throw new ApiError(0, "NETWORK", plainError("NETWORK")!);
   }
 }
 
@@ -66,15 +57,23 @@ export function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function checkedRequest(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-
   const res = await request(path, { ...init, headers });
-  if (!res.ok) throw await toApiError(res, `Request failed (${res.status})`);
+  if (!res.ok) throw await toApiError(res);
+  return res;
+}
 
+/** The bare response, for bodies read as they arrive. */
+export function apiFetchStream(path: string, init: RequestInit = {}): Promise<Response> {
+  return checkedRequest(path, init);
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await checkedRequest(path, init);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -96,7 +95,7 @@ export async function streamPostSSE(
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) throw await toApiError(res, `Chat stream failed (${res.status})`);
+  if (!res.ok || !res.body) throw await toApiError(res);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -144,7 +143,7 @@ export const DIET_OPTIONS = [
   { id: "veg", label: "Vegetarian" },
   { id: "jain", label: "Jain" },
   { id: "eggetarian", label: "Eggetarian" },
-  { id: "nonveg", label: "Non-Veg" },
+  { id: "nonveg", label: "Non-veg" },
 ] as const;
 
 export const DEMO_ACCOUNTS = [
@@ -152,18 +151,22 @@ export const DEMO_ACCOUNTS = [
     name: "Ananya Rao",
     email: "ananya.veg@twiggy.local",
     password: "TwiggyVeg!2026",
-    meta: "Bengaluru · Veg · No peanut · ₹500",
+    meta: "Vegetarian, no peanut · Bengaluru",
   },
   {
     name: "Aarav Mehta",
     email: "aarav.jain@twiggy.local",
     password: "TwiggyJain!2026",
-    meta: "Mumbai · Jain · No dairy · ₹600",
+    meta: "Jain, no dairy · Mumbai",
   },
   {
     name: "Kabir Reddy",
     email: "kabir.foodie@twiggy.local",
     password: "TwiggyFood!2026",
-    meta: "Hyderabad · Non-veg · ₹1000",
+    meta: "Eats everything · Hyderabad",
   },
 ] as const;
+
+export function dietLabel(diet: string): string {
+  return DIET_OPTIONS.find((option) => option.id === diet)?.label ?? diet;
+}

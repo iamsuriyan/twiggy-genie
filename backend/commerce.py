@@ -70,7 +70,7 @@ def _dish_safety(user: User, dish: Dish) -> tuple[bool, list[str], Optional[str]
     if not diet_ok:
         return False, conflicts, diet_reason
     if conflicts:
-        return True, conflicts, f"Contains avoided allergen(s): {', '.join(conflicts)}."
+        return True, conflicts, f"Contains {', '.join(conflicts).replace('_', ' ')}, which you avoid."
     return True, [], None
 
 
@@ -429,7 +429,10 @@ def search_restaurants(
                 continue
 
         compatible.sort(key=lambda pair: (-pair[0].rating, pair[0].price))
-        base_prep = compatible[0][0].prep_minutes if compatible else min((d.prep_minutes for d in rest_dishes), default=18)
+        # The soonest something this user can have would arrive. `get_menu` works it out the same way.
+        base_prep = min((d.prep_minutes for d, _ in compatible), default=None) or min(
+            (d.prep_minutes for d in rest_dishes), default=18
+        )
         top_matches = [
             {
                 "id": d.id,
@@ -531,7 +534,8 @@ def get_menu(
     if safe_only:
         serialized = [d for d in serialized if d["is_safe_for_user"]]
 
-    min_prep = min((d.prep_minutes for d in dishes), default=18)
+    suitable = [d.prep_minutes for d in dishes if _is_safe(user, d)] or [d.prep_minutes for d in dishes]
+    min_prep = min(suitable, default=18)
     rest_info = _serialize_restaurant(rest, user, base_prep_minutes=min_prep)
     notice = _allergen_notice(user)
     return {

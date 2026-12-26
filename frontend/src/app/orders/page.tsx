@@ -1,113 +1,138 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Loader2, RefreshCw } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/components/AuthContext";
-import { OrderTimeline } from "@/components/OrderTimeline";
-import { ApiError, apiFetch } from "@/lib/api";
+import { DishArt } from "@/components/DishArt";
+import { OrderCard, StatusBadge } from "@/components/OrderCard";
+import { useOrdering } from "@/components/OrderingContext";
+import { Alert, Bill, EmptyState, PageHeader, Spinner, buttonClass, rupees } from "@/components/ui";
 import type { OrderRecord } from "@/lib/types";
-import { isActiveOrder, useOrderStreams } from "@/lib/useOrderStreams";
+import { isActiveOrder } from "@/lib/useOrderStreams";
+
+const WHEN = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 export default function OrdersPage() {
   const router = useRouter();
   const { user, loading } = useAuth();
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [fetching, setFetching] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const data = await apiFetch<{ orders: OrderRecord[] }>("/api/orders?limit=30");
-      setOrders(data.orders);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load your orders.");
-    } finally {
-      setFetching(false);
-    }
-  }, []);
+  const { orders, ordersError, loadOrders } = useOrdering();
 
   useEffect(() => {
-    if (!loading && !user) router.push("/login");
-    if (user) load();
-  }, [loading, user, router, load]);
+    if (!loading && !user) router.replace("/login");
+  }, [loading, user, router]);
 
-  const replaceOrder = useCallback((updated: OrderRecord) => {
-    setOrders((prev) => prev.map((o) => (o.order_id === updated.order_id ? updated : o)));
-  }, []);
-  useOrderStreams(orders.filter(isActiveOrder).map((o) => o.order_id), replaceOrder);
+  // Orders can also come from another assistant, so look again on every visit.
+  useEffect(() => {
+    if (user) loadOrders();
+  }, [user, loadOrders]);
 
-  async function cancelOrder(orderId: string) {
-    setBusyId(orderId);
-    setError(null);
-    try {
-      const updated = await apiFetch<OrderRecord>(`/api/orders/${orderId}/cancel`, {
-        method: "POST",
-        body: "{}",
-      });
-      replaceOrder(updated);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not cancel order.");
-    } finally {
-      setBusyId(null);
-    }
-  }
+  if (!user) return <Spinner />;
 
-  if (loading || !user) return null;
+  const active = (orders ?? []).filter(isActiveOrder);
+  const past = (orders ?? []).filter((order) => !isActiveOrder(order));
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-[820px] space-y-6">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <p className="font-mono-tech text-[10px] uppercase tracking-[0.16em] text-[var(--accent)]">
-              Live SSE Lifecycle
-            </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight">Your Orders</h1>
-          </div>
-          <button
-            type="button"
-            onClick={load}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--surface)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ink-muted)] hover:border-[var(--line-strong)] cursor-pointer"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Refresh
-          </button>
-        </div>
+      <div className="space-y-8">
+        <PageHeader
+          title="Orders"
+          description="You can cancel until the restaurant starts cooking."
+        />
 
-        {error && (
-          <div className="rounded-xl border border-[var(--nonveg)]/30 bg-[var(--nonveg-soft)] px-4 py-2.5 text-[13px] text-[var(--nonveg)]">
-            {error}
-          </div>
+        {ordersError && (
+          <Alert tone="error">
+            {ordersError}{" "}
+            <button type="button" onClick={loadOrders} className="font-semibold underline underline-offset-2">
+              Try again
+            </button>
+          </Alert>
         )}
 
-        {fetching ? (
-          <div className="flex justify-center py-20">
-            <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
-          </div>
-        ) : orders.length === 0 && !error ? (
-          <div className="card-surface rounded-2xl p-10 text-center space-y-2">
-            <p className="font-display text-xl">No orders yet</p>
-            <p className="text-[13.5px] text-[var(--ink-muted)]">
-              Start a chat with Genie or pick a dish from Explore to place your first order.
-            </p>
-          </div>
+        {orders === null ? (
+          !ordersError && <Spinner label="Loading orders" />
+        ) : orders.length === 0 ? (
+          <EmptyState
+            title="No orders yet"
+            action={
+              <Link href="/" className={buttonClass()}>
+                Ask Genie for something
+              </Link>
+            }
+          >
+            Orders you place here, or through another AI assistant, show up on this page.
+          </EmptyState>
         ) : (
-          <div className="space-y-4">
-            {orders.map((order) => (
-              <OrderTimeline
-                key={order.order_id}
-                order={order}
-                onCancel={cancelOrder}
-                cancelling={busyId === order.order_id}
-              />
-            ))}
-          </div>
+          <>
+            {active.length > 0 && (
+              <section aria-label="Orders on their way" className="space-y-4">
+                {active.map((order) => (
+                  <OrderCard key={order.order_id} order={order} />
+                ))}
+              </section>
+            )}
+            {past.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="text-lg">Past orders</h2>
+                <ul className="divide-y divide-line overflow-hidden rounded-lg bg-surface">
+                  {past.map((order) => (
+                    <PastOrder key={order.order_id} order={order} />
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
         )}
       </div>
     </AppShell>
+  );
+}
+
+function PastOrder({ order }: { order: OrderRecord }) {
+  return (
+    <li>
+      <details className="group">
+        <summary className="grid list-none grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-4 gap-y-0.5 px-4 py-3 hover:bg-canvas sm:grid-cols-[auto_minmax(0,1fr)_160px_110px_90px_auto] sm:px-5 [&::-webkit-details-marker]:hidden">
+          <DishArt name={order.items[0]?.name ?? ""} className="size-12" />
+          <span className="min-w-0">
+            <span className="block truncate text-base font-semibold">{order.restaurant.name}</span>
+            <span className="block truncate text-xs text-muted">
+              {order.items.map((item) => `${item.quantity} × ${item.name}`).join(", ")}
+            </span>
+          </span>
+          <span className="hidden text-sm text-muted sm:block">{WHEN.format(new Date(order.placed_at))}</span>
+          <span className="hidden sm:block">
+            <StatusBadge status={order.status} />
+          </span>
+          <span className="text-right text-sm font-semibold">{rupees(order.total)}</span>
+          <ChevronRight className="size-4 text-subtle transition-transform group-open:rotate-90" aria-hidden />
+        </summary>
+        <div className="grid gap-6 border-t border-line bg-canvas px-4 py-4 sm:grid-cols-2 sm:px-5">
+          <div className="space-y-3 text-sm">
+            <ul className="space-y-1">
+              {order.items.map((item) => (
+                <li key={item.dish_id} className="flex justify-between gap-4">
+                  <span>
+                    {item.quantity} × {item.name}
+                  </span>
+                  <span>{rupees(item.line_total)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-muted">
+              {order.status === "CANCELLED" ? "Address" : "Delivered to"}: {order.delivery_address}
+            </p>
+            <p className="flex flex-wrap items-center gap-2 text-xs text-subtle">
+              <StatusBadge status={order.status} />
+              <span className="font-mono">{order.order_id}</span>
+              <span className="sm:hidden">{WHEN.format(new Date(order.placed_at))}</span>
+            </p>
+          </div>
+          <Bill pricing={order} totalLabel="Total" />
+        </div>
+      </details>
+    </li>
   );
 }

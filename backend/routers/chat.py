@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import backend.commerce as commerce
-from backend.agent import derive_pending_confirmation, run_genie_turn
+from backend.agent import derive_pending_confirmation, derive_suggested, run_genie_turn
 from backend.auth import extract_request_token, get_current_user
 from backend.config import get_settings
 from backend.db import get_db, new_session
@@ -192,6 +192,7 @@ def chat_stream(
     )[::-1]
     history = [{"role": m.role, "content": m.content} for m in prior_msgs]
     pending = derive_pending_confirmation(prior_msgs)
+    suggested = derive_suggested(prior_msgs)
     if pending is not None:
         # The cart button makes previews too. If one is newer than the chat's, a "yes" may mean that
         # one, so neither is assumed and Genie previews again.
@@ -222,6 +223,7 @@ def chat_stream(
         "default_budget": user.default_budget,
     }
     prefs = commerce.get_past_preferences(db, user)
+    cart = commerce.view_cart(db, user)
     session_id = sess.id
     # The request-scoped session would otherwise pin a pooled connection until the reply ends.
     db.close()
@@ -250,6 +252,8 @@ def chat_stream(
                 user_message=msg_text,
                 preferences=prefs,
                 pending=pending,
+                cart=cart,
+                suggested=suggested,
                 mcp_url="http://internal.twiggy/mcp",
                 mcp_transport=asgi_transport,
             ):
@@ -265,7 +269,7 @@ def chat_stream(
                 yield f"event: {etype}\ndata: {json.dumps(edata, ensure_ascii=False)}\n\n"
         except LLMUnavailable:
             logger.exception("Genie turn failed: no language model available")
-            message = apology("Genie's language model is busy right now. Your cart is safe. Please try again in a minute.")
+            message = apology("Genie is very busy right now. Your cart is safe. Please try again in a minute.")
             await save(message, _unanswered(trace), None)
             yield f"event: error\ndata: {json.dumps({'code': 'LLM_UNAVAILABLE', 'message': message})}\n\n"
         except Exception:

@@ -100,16 +100,16 @@ def build_providers() -> list[LLMProvider]:
                 model=settings.llm_model,
             )
         )
-    if settings.fallback_llm_api_key and (
-        settings.fallback_llm_model != settings.llm_model
-        or settings.fallback_llm_base_url != settings.llm_base_url
-    ):
+    fallback_models = [m.strip() for m in settings.fallback_llm_model.split(",") if m.strip()]
+    for model in fallback_models if settings.fallback_llm_api_key else []:
+        if (model, settings.fallback_llm_base_url) == (settings.llm_model, settings.llm_base_url):
+            continue
         providers.append(
             LLMProvider(
                 name="fallback",
                 base_url=settings.fallback_llm_base_url,
                 api_key=settings.fallback_llm_api_key,
-                model=settings.fallback_llm_model,
+                model=model,
             )
         )
     if settings.groq_api_key:

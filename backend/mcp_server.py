@@ -25,6 +25,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 from mcp.types import LATEST_PROTOCOL_VERSION, CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 import backend.commerce as commerce
@@ -83,6 +84,8 @@ async def _run_for_user(fn: Callable[[Session, User], dict[str, Any]]) -> CallTo
                 return _err(exc.code, exc.message, exc.details)
             except ValueError as exc:
                 return _err("VALIDATION_ERROR", str(exc))
+            except DataError:
+                return _err("VALIDATION_ERROR", "An argument contains a value that can't be used.")
 
     try:
         return await run_in_threadpool(work)

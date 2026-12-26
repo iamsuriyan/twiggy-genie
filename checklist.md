@@ -133,14 +133,15 @@
 ## 4. Bonus Features (+30 pts — All In Scope)
 - [x] **Hinglish ordering** (prompt support + quick chips + Hinglish allergen/diet/qty phrases like *"bina peanut ke"*, *"sirf veg"*, *"thoda kam teekha"*, *"do plate kar do"*)
 - [x] **Weather & time-of-day suggestions** (Open-Meteo API — no key; 30-min cache per city + graceful fallback to IST time-of-day if API fails)
-- [x] **Voice ordering** (browser-native Web Speech API STT + TTS read-back, graceful fallback/disabled tooltip on unsupported browsers)
+- [x] **Voice ordering** (recorded in the browser, transcribed on the server by Gemini; replies read aloud; works in every browser)
 - [x] **Group orders** (`/group/[code]` shared link where friends join & add items under **each friend's own diet/allergen guardrails**; finalizing still requires `preview_order` → `confirmation_id` + `> ₹2,000` check)
 
 ---
 
-## 5. Rich Editorial UI (Non-Slop Design System)
-- [x] Palette: Warm ivory `#FAF7F2`, white surface `#FFFFFF`, stone hairline `#E6DFD3`, espresso ink `#191512`, chili-terracotta `#D94B28`, forest veg `#1B7A43`, amber Jain `#B47412`, crimson allergen `#B42318`
-- [x] Fonts: `Fraunces` (display) + `Plus Jakarta Sans` (UI/chat) + `JetBrains Mono` (traces/IDs/totals)
+## 5. Food-first UI
+- [x] Palette: haldi yellow `#FFC83A`, pale turmeric `#FFF7DF`, brinjal `#5C1F50` for text and buttons; green, amber and red keep their food meaning
+- [x] Fonts: `Anek Latin` + `Anek Devanagari`, `JetBrains Mono` for traces and IDs
+- [x] Genie character and a drawn plate for all 44 dish types
 - [x] Authentic FSSAI square-and-dot veg/egg/nonveg markers, spice flames (0–5), allergen pills
 - [x] Dotted-edge tactile receipt confirmation card + `> ₹2,000` explicit second-confirm banner
 - [x] Clear empty/loading/error states & responsive layout across desktop & mobile (zero clutter, zero generic purple/glassmorphism slop)

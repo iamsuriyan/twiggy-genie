@@ -20,6 +20,7 @@ os.environ.update(
         "LLM_API_KEY": "",
         "FALLBACK_LLM_API_KEY": "",
         "GROQ_API_KEY": "",
+        "VOICE_API_KEY": "",
         "DISABLE_RATE_LIMIT": "1",
         "CORS_ORIGINS": "http://localhost:3000",
         "APP_BASE_URL": "http://localhost:3000",

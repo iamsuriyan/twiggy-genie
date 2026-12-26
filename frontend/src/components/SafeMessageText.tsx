@@ -10,7 +10,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
     const k = `${keyPrefix}-${i}`;
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
-        <strong key={k} className="font-semibold text-[var(--ink)]">
+        <strong key={k} className="font-semibold text-ink">
           {part.slice(2, -2)}
         </strong>
       );
@@ -19,7 +19,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
       return (
         <code
           key={k}
-          className="rounded bg-[var(--surface-warm)] px-1 py-0.5 font-mono-tech text-[12px] text-[var(--ink)]"
+          className="rounded-sm bg-sunk px-1 py-0.5 font-mono text-[0.85em]"
         >
           {part.slice(1, -1)}
         </code>
@@ -46,7 +46,7 @@ export function SafeMessageText({ text }: { text: string }) {
     blocks.push(
       <ul key={key} className="list-disc pl-5 space-y-1">
         {listItems.map((item, idx) => (
-          <li key={`${key}-${idx}`} className="leading-relaxed">
+          <li key={`${key}-${idx}`} >
             {renderInline(item, `${key}-${idx}`)}
           </li>
         ))}
@@ -69,19 +69,19 @@ export function SafeMessageText({ text }: { text: string }) {
     flushList(`list-${idx}`);
     if (line.startsWith("### ") || line.startsWith("## ")) {
       blocks.push(
-        <p key={`h-${idx}`} className="font-semibold text-[var(--ink)] pt-1">
+        <p key={`h-${idx}`} className="font-semibold text-ink pt-1">
           {renderInline(line.replace(/^#{2,3}\s+/, ""), `h-${idx}`)}
         </p>
       );
       return;
     }
     blocks.push(
-      <p key={`p-${idx}`} className="leading-relaxed">
+      <p key={`p-${idx}`} >
         {renderInline(line, `p-${idx}`)}
       </p>
     );
   });
   flushList("list-end");
 
-  return <div className="space-y-1.5 text-[14px] text-[var(--ink)]">{blocks}</div>;
+  return <div className="space-y-2 text-base text-ink break-words">{blocks}</div>;
 }

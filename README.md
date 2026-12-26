@@ -11,7 +11,7 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 ## What It Does
 - **Twiggy Commerce API (FastAPI + Neon Postgres):** 120 restaurants (`R001`–`R120`) and 3,000 dishes (`D0001`–`D3000`) across 6 Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Pune, Chennai) with diet, allergen, spice (`0–5`), rating, price, open/closed, and Haversine ETA filtering, plus a serverless-safe order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
 - **Remote MCP Server (`/mcp`, official `mcp` Python SDK):** Stateless Streamable HTTP server authenticated per user over Bearer token, exposing the **8 exact required tools** (+ 4 helpers) with Pydantic schemas and code-enforced guardrails.
-- **Genie Web App (Next.js):** Editorial warm-culinary streaming chat (`Fraunces` · `Plus Jakarta Sans` · `JetBrains Mono`) calling the same `/mcp` tools, with collapsible tool-call trace & injection shield badge (G1), past-order memory (G2), live SSE order tracking (G3), Hinglish, Open-Meteo weather/time suggestions, Web Speech API voice ordering, and shared Group Orders (`/group/[code]`).
+- **Genie Web App (Next.js):** Streaming food chat hosted by Genie, a talking cooking pot. It calls the same `/mcp` tools and shows what it suggests as tappable dish cards, every dish drawn in SVG from its name (`DishArt.tsx`), with collapsible tool-call trace & injection shield badge (G1), past-order memory (G2), live SSE order tracking (G3), Hinglish, Open-Meteo weather/time suggestions, voice ordering that works in every browser (speech is transcribed on the server by Gemini), and shared Group Orders (`/group/[code]`).
 
 ---
 
@@ -28,7 +28,7 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 | G1 | Streaming replies + readable `JetBrains Mono` tool-call trace + injection badge | Done |
 | G2 | Preference memory from past orders ("your usual from...?") | Done |
 | G3 | Live order tracking pushed into chat & `/orders` (SSE) | Done |
-| Bonus | Hinglish ordering, Open-Meteo weather/time suggestions, Voice (STT/TTS), Group orders | Done |
+| Bonus | Hinglish ordering, Open-Meteo weather/time suggestions, Voice in and out, English and Hinglish, Group orders | Done |
 
 ---
 
@@ -36,7 +36,7 @@ Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor,
 - **Backend & MCP:** Python 3.12+/3.14, FastAPI, SQLAlchemy 2.0, Pydantic v2, official `mcp` Python SDK (`FastMCP`, stateless mode)
 - **Frontend:** Next.js 15 (App Router, TypeScript), Tailwind CSS v4, `lucide-react`, fonts bundled from npm (`@fontsource-variable`)
 - **Database:** Neon Serverless PostgreSQL 18 (free tier — 1 GB storage, scales to zero, no expiry/inactivity deletion)
-- **LLM Router:** **Claude Opus 5.6** (official Anthropic SDK, paid) with automatic failover to the free **`gemini-3.5-flash-lite`** → **`gemini-3.1-flash-lite`** (optional Groq last). Without an Anthropic key it runs on the free models alone
+- **LLM Router:** **Claude Opus 5.6** (official Anthropic SDK, paid) with automatic failover to the free **`gemini-3.5-flash-lite`** → `gemini-3.1-flash-lite` → `gemini-3-flash-preview`, each with its own free quota (optional Groq last). Without an Anthropic key it runs on the free models alone
 - **Weather (Bonus):** Open-Meteo API (no key required, 30-min cache + IST fallback)
 - **Deployment:** one Vercel project with two services, Next.js and FastAPI (`vercel.json`)
 
@@ -62,7 +62,8 @@ Key variables (see [.env.example](./.env.example)):
 - `SESSION_SECRET` — random 32+ byte hex (server fails fast in production if missing/weak)
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (`claude-opus-5-6`), `ANTHROPIC_EFFORT` (`low`) — optional, primary when set
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (`gemini-3.5-flash-lite`)
-- `FALLBACK_LLM_BASE_URL`, `FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL` (`gemini-3.1-flash-lite`)
+- `FALLBACK_LLM_BASE_URL`, `FALLBACK_LLM_API_KEY`, `FALLBACK_LLM_MODEL` (comma-separated, tried in order)
+- `VOICE_API_KEY` and the other `VOICE_*` settings — optional; voice uses `LLM_API_KEY` when that is a Gemini key
 - `ORDER_STAGE_SECONDS` (`15`)
 
 ### 3. Backend Setup & Seed
@@ -243,4 +244,5 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, ER schema, confirm
 | Planning | Antigravity (Gemini) | Dataset reconnaissance, free-tier checks, plan, `checklist.md`, `ARCHITECTURE.md`, `README.md` | Reviewed and approved stack, guardrails, bonus scope, UI direction |
 | Implementation | Antigravity (Gemini) | Step-by-step build across Phases 1–6 (FastAPI, SQLAlchemy, MCP, Genie agent, Next.js UI, bonuses, evals) | Step-by-step review, phase commit checkpoints, Neon/Gemini account setup |
 | Hardening | Claude Code (Claude Opus 5.6) | Full-app audit; fixes to concurrency, confirmation, address and allergen handling, streaming, group orders, deploy config; new tests and CI | *Author review pending* |
+| Voice & redesign | Claude Code (Claude Opus 5.6) | Server-side voice, food-first UI and dish artwork, cart and suggestion memory for the agent, browser break-and-fix testing | *Author review pending* |
 | Testing & Evals | Antigravity + `pytest` + `evals/run.py` | 64 offline unit/security tests + live end-to-end eval intents | Verified honest scores, inspected `O05` dataset gap and `under 300` fix |

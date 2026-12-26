@@ -328,15 +328,15 @@ def is_dish_diet_compatible(user_diet: str, veg_type: str, jain_friendly: bool) 
     if diet == "jain":
         if vtype == "veg" and jain_friendly:
             return True, None
-        return False, f"Not Jain-friendly (veg_type={vtype}, jain_friendly={jain_friendly})."
+        return False, "This dish is not Jain."
     if diet == "veg":
         if vtype == "veg":
             return True, None
-        return False, f"Not vegetarian (veg_type={vtype})."
+        return False, f"This dish {'contains egg' if vtype == 'egg' else 'is not vegetarian'}."
     if diet == "eggetarian":
         if vtype in ("veg", "egg"):
             return True, None
-        return False, f"Not eggetarian (veg_type={vtype})."
+        return False, "This dish has meat or fish."
     # nonveg allows everything
     return True, None
 

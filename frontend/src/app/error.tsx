@@ -1,18 +1,16 @@
 "use client";
 
+import { GenieFace } from "@/components/GenieFace";
+import { Button } from "@/components/ui";
+
 export default function ErrorPage({ reset }: { error: Error; reset: () => void }) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] p-6">
-      <div className="card-surface rounded-2xl p-8 max-w-md text-center space-y-3">
-        <h1 className="font-display text-2xl">Something went wrong</h1>
-        <p className="text-[13.5px] text-[var(--ink-muted)]">Your cart and orders are safe on the server.</p>
-        <button
-          type="button"
-          onClick={reset}
-          className="rounded-xl bg-[var(--accent)] px-5 py-2.5 text-[13px] font-semibold text-white hover:bg-[var(--accent-hover)] cursor-pointer"
-        >
-          Try again
-        </button>
+    <div className="flex min-h-dvh items-center justify-center p-6">
+      <div className="max-w-md space-y-3 text-center">
+        <GenieFace mood="sorry" className="mx-auto size-32" />
+        <h1 className="text-xl">Oops, something spilled</h1>
+        <p className="text-sm text-muted">Your cart and orders are safe.</p>
+        <Button onClick={reset}>Try again</Button>
       </div>
     </div>
   );

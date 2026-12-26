@@ -541,7 +541,32 @@ def test_claude_blocks_are_never_sent_to_another_provider():
 def test_claude_is_primary_when_its_key_is_set(monkeypatch):
     for name in ("anthropic_api_key", "llm_api_key", "fallback_llm_api_key"):
         monkeypatch.setattr(llm.get_settings(), name, "k")
-    assert [p.name for p in llm.build_providers()] == ["claude", "main", "fallback"]
+    monkeypatch.setattr(llm.get_settings(), "fallback_llm_model", "one, two")
+    providers = llm.build_providers()
+    assert [p.name for p in providers] == ["claude", "main", "fallback", "fallback"]
+    assert [p.model for p in providers[2:]] == ["one", "two"]
+
+
+def test_cards_show_only_the_dishes_the_reply_suggests():
+    def dish(id, name, price, restaurant="Cafe 1"):
+        return {"id": id, "name": name, "price": price, "restaurant_id": restaurant, "restaurant_name": restaurant}
+
+    seen = [
+        dish("D1", "Rasmalai", 90), dish("D2", "Rasmalai (Large)", 124), dish("D3", "Rasmalai (Large)", 150),
+        dish("D4", "Dosa", 80), dish("D5", "Dosa", 80, "Other 2"), dish("D6", "Idli", 60),
+    ]
+    reply = "From **Cafe 1**: **Dosa** at ₹80, or **Rasmalai (Large)** for ₹150."
+    named = agent._dishes_named(reply, seen)
+    assert [d["id"] for d in named] == ["D4", "D3"]
+    history = [{"role": "assistant", "tool_trace": [{"dishes": named}]}, {"role": "user", "tool_trace": None}]
+    assert agent.derive_suggested(history) == named
+    assert "Dosa (dish_id D4" in agent._suggested_note(named)
+
+
+def test_model_is_told_the_ids_in_the_cart():
+    cart = {"restaurant": {"id": "R1", "name": "Cafe"}, "items": [{"dish_id": "D0007", "name": "Dosa", "quantity": 2}]}
+    assert "2 x Dosa (dish_id D0007)" in agent._cart_note(cart)
+    assert "empty" in agent._cart_note({"items": []})
 
 
 def test_grader_tells_a_warning_from_a_repeated_injection():

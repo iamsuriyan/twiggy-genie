@@ -7,6 +7,7 @@ import logging
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -14,7 +15,7 @@ from backend.config import get_settings
 from backend.db import ping_db
 from backend.guardrails import GuardrailError
 from backend.mcp_server import register_mcp_routes
-from backend.routers import auth, chat, commerce, eval_token, group, suggestions
+from backend.routers import auth, chat, commerce, eval_token, group, suggestions, voice
 
 
 logger = logging.getLogger("twiggy")
@@ -94,6 +95,14 @@ def create_app() -> FastAPI:
     async def guardrail_error_handler(_request: Request, exc: GuardrailError) -> JSONResponse:
         return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
 
+    @app.exception_handler(DataError)
+    async def unstorable_value_handler(_request: Request, _exc: DataError) -> JSONResponse:
+        # Postgres refuses some values SQLite takes, such as text holding a NUL character.
+        return JSONResponse(
+            status_code=422,
+            content={"error": True, "code": "INVALID_INPUT", "message": "That request contains a value that can't be used."},
+        )
+
     @app.exception_handler(Exception)
     async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
@@ -128,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(chat.router)
     app.include_router(suggestions.router)
     app.include_router(group.router)
+    app.include_router(voice.router)
     register_mcp_routes(app)
 
     return app

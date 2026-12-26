@@ -35,7 +35,7 @@ os.environ.setdefault("DISABLE_RATE_LIMIT", "1")
 # Everything below runs on a private in-memory database, never the one in .env.local.
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 
-from backend.agent import derive_pending_confirmation, run_genie_turn
+from backend.agent import derive_pending_confirmation, derive_suggested, run_genie_turn
 from backend.auth import create_eval_user_and_token
 import backend.commerce as commerce
 from backend.db import get_db
@@ -381,12 +381,16 @@ async def run_eval(
         try:
             for turn_text in case["turns"]:
                 done_data = None
+                with sf() as db:
+                    cart = commerce.view_cart(db, db.get(User, uid))
                 async for ev in run_genie_turn(
                     user_profile=prof,
                     bearer_token=tok,
                     history=history,
                     user_message=turn_text,
                     pending=derive_pending_confirmation(turn_results),
+                    cart=cart,
+                    suggested=derive_suggested(turn_results),
                     mcp_url="http://eval.twiggy/mcp",
                     mcp_transport=transport,
                 ):

@@ -152,11 +152,11 @@ def evaluate_budget(
     warnings: list[str] = []
     if not within_budget and budget is not None:
         warnings.append(
-            f"Order total ₹{total} exceeds your default budget of ₹{budget} by ₹{over_by}."
+            f"The total of ₹{total} is ₹{over_by} over your usual budget of ₹{budget}."
         )
     if requires_high_value_confirm:
         warnings.append(
-            f"High-value order: ₹{total} is above ₹{high_value_threshold}. Explicit second confirmation is required."
+            f"Orders above ₹{high_value_threshold} need a second confirmation. This one is ₹{total}."
         )
 
     return {

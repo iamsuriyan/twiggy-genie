@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
   // Critical: never 308-redirect /mcp or /mcp/ (redirects drop Authorization headers on MCP clients).
   skipTrailingSlashRedirect: true,
   poweredByHeader: false,
+  devIndicators: false,
   async headers() {
     return [
       {
