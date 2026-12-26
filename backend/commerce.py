@@ -31,6 +31,7 @@ from backend.domain import (
     is_dish_diet_compatible,
     is_within_delivery_range,
     matches_search,
+    tokenize_search,
     normalize_allergens,
     normalize_city,
     status_timeline,
@@ -332,6 +333,99 @@ def _serialize_order(db: Session, order: Order, stage_seconds: int) -> dict[str,
 # Discovery: Search & Menu
 # ---------------------------------------------------------------------------
 
+MAX_ALTERNATIVES = 3
+
+
+def _explain_missing_dish(
+    db: Session,
+    user: User,
+    wanted: str,
+    city: Optional[str],
+    banned: set[str],
+    fits_filters: Callable[[Dish], bool],
+) -> dict[str, Any]:
+    """Say why nobody can sell this person the dish they named, and what comes closest.
+
+    Empty when the dish can be had, or when `wanted` names no dish at all (it may be a restaurant).
+    One answer settles it, so an agent has no reason to search again in other words.
+    """
+    stmt = select(Dish, Restaurant).join(Restaurant, Dish.restaurant_id == Restaurant.id)
+    rows = db.execute(stmt.where(Restaurant.city == city) if city else stmt).all()
+
+    def safe(dish: Dish) -> bool:
+        return _is_safe(user, dish) and not find_allergen_conflicts(banned, dish.allergens, dish.name)
+
+    named = [(d, r) for d, r in rows if matches_search(wanted, d.name)]
+    if any(safe(d) for d, _ in named):
+        return {}
+    if named:
+        reason = "BLOCKED_BY_PROFILE"
+        why = f"'{wanted}' is sold here, but every one conflicts with the user's diet or allergens."
+    else:
+        named = [(d, r) for d, r in db.execute(stmt).all() if matches_search(wanted, d.name)] if city else []
+        if not named:
+            return {}
+        reason = "NOT_SOLD_IN_CITY"
+        why = f"No restaurant in {city} sells '{wanted}'."
+        if not any(safe(d) for d, _ in named):
+            why += " It also conflicts with the user's diet or allergens."
+
+    # Judge likeness from the menu itself: shared words, the same kind of kitchen, then spice and price.
+    words = set(tokenize_search(wanted))
+    cuisines = {r.cuisine for _, r in named}
+    usual_spice = sum(d.spice_level for d, _ in named) / len(named)
+    usual_price = sum(d.price for d, _ in named) / len(named)
+
+    def unlikeness(pair: tuple[Dish, Restaurant]) -> tuple[float, ...]:
+        dish, rest = pair
+        gap = abs(dish.spice_level - usual_spice) / 5 + abs(dish.price - usual_price) / usual_price
+        return (
+            -len(words & set(tokenize_search(dish.name))),
+            rest.cuisine not in cuisines,
+            round(gap, 1),
+            -dish.rating,
+            dish.price,
+        )
+
+    candidates = [(d, r) for d, r in rows if r.is_open and safe(d) and fits_filters(d)]
+    candidates.sort(key=unlikeness)
+    alternatives: list[dict[str, Any]] = []
+    kinds: set[str] = set()
+    for dish, rest in candidates:
+        kind = dish.name.split(" (")[0]
+        if kind in kinds:  # Five sizes of one dish are not five ideas.
+            continue
+        kinds.add(kind)
+        alternatives.append(
+            {
+                "id": dish.id,
+                "name": dish.name,
+                "price": dish.price,
+                "payable_total": compute_pricing(dish.price)["total"],
+                "veg_type": dish.veg_type,
+                "spice_level": dish.spice_level,
+                "rating": dish.rating,
+                "restaurant_id": rest.id,
+                "restaurant_name": rest.name,
+                "eta_minutes": compute_eta(dish.prep_minutes, user.lat, user.lng, rest.lat, rest.lng)["eta_minutes"],
+            }
+        )
+        if len(alternatives) == MAX_ALTERNATIVES:
+            break
+    return {
+        "unavailable": {"dish": wanted, "reason": reason, "message": why},
+        "safe_alternatives": alternatives,
+        "note": (
+            f"{why} This answer is final: do not search for it again. "
+            + (
+                "Tell the user why, and offer `safe_alternatives`, which are all safe for them and can be ordered now."
+                if alternatives
+                else "Tell the user why, and ask what else they would like."
+            )
+        ),
+    }
+
+
 def search_restaurants(
     db: Session,
     user: User,
@@ -363,6 +457,23 @@ def search_restaurants(
     if open_only:
         stmt = stmt.where(Restaurant.is_open.is_(True))
 
+    extra_banned = set(normalize_allergens(exclude_allergens)) | set(normalize_allergens(user.allergens))
+    q_norm = query.strip() if query and query.strip() else None
+
+    def fits_filters(d: Dish) -> bool:
+        return not (
+            (veg_only and d.veg_type != "veg")
+            or (max_price is not None and d.price > int(max_price))
+            or (max_total is not None and compute_pricing(d.price)["total"] > int(max_total))
+            or (min_spice is not None and d.spice_level < int(min_spice))
+            or (max_spice is not None and d.spice_level > int(max_spice))
+        )
+
+    wanted = q_norm or (cuisine.strip() if cuisine and cuisine.strip() else None)
+
+    def missing_dish() -> dict[str, Any]:
+        return _explain_missing_dish(db, user, wanted, target_city, extra_banned, fits_filters) if wanted else {}
+
     restaurants = db.scalars(stmt).all()
     if not restaurants:
         return {
@@ -370,6 +481,7 @@ def search_restaurants(
             "total_results": 0,
             "restaurants": [],
             "note": "No restaurants matched the requested filters.",
+            **missing_dish(),
         }
 
     rest_ids = [r.id for r in restaurants]
@@ -378,14 +490,13 @@ def search_restaurants(
     for d in all_dishes:
         dishes_by_rest[d.restaurant_id].append(d)
 
-    extra_banned = set(normalize_allergens(exclude_allergens)) | set(normalize_allergens(user.allergens))
-    q_norm = query.strip() if query and query.strip() else None
     dish_filters_active = any(
         x is not None for x in (max_price, max_total, min_spice, max_spice)
     ) or veg_only or bool(q_norm)
     # Dishes the user asked for by name that exist but are unsafe for them. Reported so an
     # agent can say "blocked by your profile" instead of "not available".
     blocked_matches = 0
+    named_and_safe = 0
 
     results: list[dict[str, Any]] = []
     for rest in restaurants:
@@ -405,16 +516,9 @@ def search_restaurants(
             if not diet_ok or find_allergen_conflicts(extra_banned, d.allergens, d.name):
                 blocked_matches += named
                 continue
-            if veg_only and d.veg_type != "veg":
+            if not fits_filters(d):
                 continue
-            if max_price is not None and d.price > int(max_price):
-                continue
-            if max_total is not None and compute_pricing(d.price)["total"] > int(max_total):
-                continue
-            if min_spice is not None and d.spice_level < int(min_spice):
-                continue
-            if max_spice is not None and d.spice_level > int(max_spice):
-                continue
+            named_and_safe += named
 
             eta_d = compute_eta(d.prep_minutes, user.lat, user.lng, rest.lat, rest.lng)
             if max_eta_minutes is not None and eta_d["eta_minutes"] > int(max_eta_minutes):
@@ -486,6 +590,8 @@ def search_restaurants(
             f"{blocked_matches} matching dish(es) exist but are hidden because they conflict with the user's "
             "diet or allergens."
         )
+    if q_norm and not named_and_safe:
+        response.update(missing_dish())
     notice = _allergen_notice(user, exclude_allergens)
     if notice:
         response["notices"] = [notice]

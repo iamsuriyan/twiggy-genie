@@ -92,6 +92,38 @@ def test_search_reports_dishes_hidden_by_profile(api):
     assert result["total_results"] == 0 and result["blocked_matches"] > 0
 
 
+def test_blocked_dish_comes_with_the_closest_safe_ones(api):
+    result = api.tool(api.token(diet="veg", city="Hyderabad"), "search_restaurants", query="chicken biryani").data
+    assert result["unavailable"]["reason"] == "BLOCKED_BY_PROFILE"
+    ideas = result["safe_alternatives"]
+    assert "Biryani" in ideas[0]["name"] and all(d["veg_type"] == "veg" for d in ideas)
+    assert len({d["name"].split(" (")[0] for d in ideas}) == len(ideas)
+
+
+@pytest.mark.parametrize("args", [{"query": "biryani"}, {"query": "chicken biryani", "cuisine": "biryani"}, {"cuisine": "biryani"}])
+def test_dish_nobody_in_the_city_sells_is_said_so(api, args):
+    result = api.tool(api.token(diet="veg", allergens=["tree_nut"]), "search_restaurants", **args).data
+    assert result["unavailable"]["reason"] == "NOT_SOLD_IN_CITY"
+    ideas = result["safe_alternatives"]
+    # Like biryani in price and spice, so a savoury main and not a dessert.
+    assert ideas and all(d["price"] > 200 and d["spice_level"] >= 2 for d in ideas)
+    assert "do not search for it again" in result["note"]
+
+
+@pytest.mark.parametrize("args", [
+    {"query": "dosa"}, {"query": "dosa", "max_price": 1}, {"query": "Spice House 7"}, {"cuisine": "south indian"}, {},
+])
+def test_other_searches_do_not_claim_a_dish_is_unavailable(api, args):
+    assert "unavailable" not in api.tool(api.token(diet="veg"), "search_restaurants", **args).data
+
+
+def test_alternatives_respect_price_and_can_be_added(api):
+    token = api.token(diet="jain", allergens=["dairy"], city="Mumbai")
+    ideas = api.tool(token, "search_restaurants", query="fish fry", max_total=300).data["safe_alternatives"]
+    assert ideas and all(d["payable_total"] <= 300 for d in ideas)
+    assert not api.tool(token, "add_to_cart", dish_id=ideas[0]["id"]).error
+
+
 def test_max_total_is_the_payable_amount(api):
     result = api.tool(api.token(), "search_restaurants", max_total=200).data
     dishes = [d for r in result["restaurants"] for d in r.get("matching_dishes", r.get("dishes", []))]

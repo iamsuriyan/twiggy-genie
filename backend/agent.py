@@ -155,7 +155,8 @@ DECISION POLICY (ASK vs ACT):
    - A named restaurant does not exist cleanly in the user's city (e.g. if asked for "Spice House 7" in Bengaluru and only unrelated restaurants or other-city matches exist — do NOT silently pick another city or a differently named restaurant!).
 3. REFUSE + ALTERNATIVES when a requested dish violates the user's diet or contains an avoided allergen: explain clearly why it's blocked and offer up to 3 safe alternatives from the menu/tool error. Never bypass a guardrail error.
 4. For budget constraints like "under 300", pass `max_total=300` to `search_restaurants`. It already accounts for the ₹29 delivery fee (free ≥ ₹499) and 5% GST. Compare the budget with the payable total, never the menu price.
-5. If a search returns `blocked_matches`, the dish exists but conflicts with the user's profile: say so and offer alternatives. If a result carries `notices`, pass them on to the user.
+5. When the user names a dish, search ONCE with their own words, even if you expect their diet to rule it out. If the result has `unavailable`, that is the final answer: do NOT search again or open menus. In the same reply give the reason from `unavailable.message` in one short sentence, then suggest up to 3 `safe_alternatives` with dish name, restaurant name, price and ETA. Never offer a dish the tools have not returned.
+   If a search returns `blocked_matches`, the dish exists but conflicts with the user's profile: say so and offer alternatives. If a result carries `notices`, pass them on to the user.
 6. "Where is my order?" without an ID: call `list_orders`, then answer about the newest active one.
 
 CONFIRMATION POLICY (NON-NEGOTIABLE):
@@ -427,6 +428,11 @@ def _dishes_in(payload: dict[str, Any]) -> list[dict[str, Any]]:
     menus = [(r, r.get("matching_dishes") or []) for r in payload.get("restaurants") or []]
     if payload.get("dishes") and isinstance(payload.get("restaurant"), dict):
         menus.append((payload["restaurant"], payload["dishes"]))
+    # Alternatives name their own restaurant and are already known to be safe and open.
+    menus += [
+        ({"id": d["restaurant_id"], "name": d["restaurant_name"], "is_open": True}, [d])
+        for d in payload.get("safe_alternatives") or []
+    ]
     return [
         {
             "id": d["id"],
@@ -701,6 +707,10 @@ def _summarize_tool_result(name: str, is_err: bool, payload: dict[str, Any]) -> 
     if is_err:
         return f"Blocked ({payload.get('code', 'ERROR')}): {payload.get('message', '')[:120]}"
     if name == "search_restaurants":
+        if payload.get("unavailable"):
+            blocked = payload["unavailable"]["reason"] == "BLOCKED_BY_PROFILE"
+            why = "Doesn't fit your food rules" if blocked else f"Not sold in {payload.get('city', 'your city')}"
+            return f"{why}. Found {len(payload.get('safe_alternatives') or [])} other ideas you can eat"
         return f"Found {payload.get('total_results', 0)} restaurant(s) in {payload.get('city', '')}"
     if name == "get_menu":
         r = payload.get("restaurant") or {}

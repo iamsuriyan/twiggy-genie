@@ -431,18 +431,18 @@ def test_a_crash_inside_mcp_does_not_lose_the_turn(api, monkeypatch):
     assert is_error and payload["code"] == "TOOL_UNAVAILABLE"
 
 
-@pytest.mark.parametrize("failure", ["dropped", "error_event"])
+@pytest.mark.parametrize("failure", ["dropped", "error_event", "ends_early"])
 def test_a_stream_that_really_breaks_fails_over(failure):
     """Uses real sockets: the SDK raises different errors mid-stream than when connecting."""
 
-    def chunk(text):
-        choice = {"index": 0, "delta": {"content": text}, "finish_reason": None}
+    def chunk(text, finish_reason=None):
+        choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish_reason}
         return f"data: {json.dumps({'id': 'x', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'm', 'choices': [choice]})}\n\n"
 
     async def scenario():
         async def serve(reader, writer, broken):
             await reader.readuntil(b"\r\n\r\n")
-            body = chunk("half ") if broken else chunk("whole") + "data: [DONE]\n\n"
+            body = chunk("half ") if broken else chunk("whole", "stop") + "data: [DONE]\n\n"
             if broken and failure == "error_event":
                 body += 'data: {"error": {"message": "overloaded"}}\n\n'
             length = len(body) + (500 if broken and failure == "dropped" else 0)

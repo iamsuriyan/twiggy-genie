@@ -308,7 +308,7 @@ async def _stream_once(
     started = time.monotonic()
     text_parts: list[str] = []
     calls = _ToolCallAssembler()
-    finish_reason = "stop"
+    finish_reason: Optional[str] = None
     usage: Any = None
 
     request = {**request, "messages": _messages_for_openai(request["messages"], provider)}
@@ -335,6 +335,10 @@ async def _stream_once(
             if choice.delta.content:
                 text_parts.append(choice.delta.content)
                 yield TextDelta(choice.delta.content)
+
+    if finish_reason is None:
+        # The connection closed before the model said it was done, so this is only part of a reply.
+        raise httpx.RemoteProtocolError("The reply stream ended early.")
 
     content = "".join(text_parts)
     tool_calls = calls.finish()
