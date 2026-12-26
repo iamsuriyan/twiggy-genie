@@ -152,7 +152,7 @@ Accepted `diet` values: `"veg" | "jain" | "eggetarian" | "nonveg"` (aliases like
 npx @modelcontextprotocol/inspector
 ```
 - Transport: `Streamable HTTP`
-- URL: `<APP_BASE_URL>/mcp`
+- URL: `https://twiggy-genie-nu-two.vercel.app/mcp`
 - Header: `Authorization: Bearer <token>`
 
 ### Cursor (`.cursor/mcp.json`) / Claude Desktop
@@ -160,7 +160,7 @@ npx @modelcontextprotocol/inspector
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "<APP_BASE_URL>/mcp",
+      "url": "https://twiggy-genie-nu-two.vercel.app/mcp",
       "headers": {
         "Authorization": "Bearer YOUR_TOKEN"
       }
@@ -174,7 +174,7 @@ npx @modelcontextprotocol/inspector
 ## Tests & Reproducible Evals (M6)
 
 ```bash
-pytest -q                                 # 229 tests, zero LLM: domain, /mcp security, hardening, agent
+pytest -q                                 # 273 tests, zero LLM: domain, /mcp security, hardening, agent
 TEST_POSTGRES_URL=postgresql://user:pw@localhost/twiggy_test pytest -q   # + 4 race tests on real Postgres
 python -m evals.run --suite all           # Full 61 end-to-end intents (40 official + 21 extended)
 cd frontend && npm run lint && npm run build
@@ -244,5 +244,5 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams, ER schema, confirm
 | Planning | Antigravity (Gemini) | Dataset reconnaissance, free-tier checks, plan, `checklist.md`, `ARCHITECTURE.md`, `README.md` | Reviewed and approved stack, guardrails, bonus scope, UI direction |
 | Implementation | Antigravity (Gemini) | Step-by-step build across Phases 1–6 (FastAPI, SQLAlchemy, MCP, Genie agent, Next.js UI, bonuses, evals) | Step-by-step review, phase commit checkpoints, Neon/Gemini account setup |
 | Hardening | Claude Code (Claude Opus 5.6) | Full-app audit; fixes to concurrency, confirmation, address and allergen handling, streaming, group orders, deploy config; new tests and CI | *Author review pending* |
-| Voice & redesign | Claude Code (Claude Opus 5.6) | Server-side voice, food-first UI and dish artwork, cart and suggestion memory for the agent, browser break-and-fix testing | *Author review pending* |
+| Voice & redesign | Claude Code (Claude Opus 5.6) | Server-side voice, food-first UI and dish artwork, cart and suggestion memory for the agent, one-search alternatives for blocked dishes, Vercel deployment, browser and live-site break-and-fix testing | *Author review pending* |
 | Testing & Evals | Antigravity + `pytest` + `evals/run.py` | 64 offline unit/security tests + live end-to-end eval intents | Verified honest scores, inspected `O05` dataset gap and `under 300` fix |
