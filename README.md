@@ -3,8 +3,8 @@
 Order food safely from **any MCP-capable AI assistant** (Claude Desktop, Cursor, MCP Inspector) or from **Genie**, Twiggy's built-in streaming web agent. Built for India AI Open — Round 2 (AI Engineer · Build).
 
 - **GitHub Repo:** https://github.com/iamsuriyan/twiggy-genie
-- **Live App:** *(Deploy via Vercel — URL added right after live deployment)*
-- **MCP Endpoint:** `<LIVE_URL>/mcp` (Streamable HTTP, stateless JSON-RPC, Bearer auth)
+- **Live App:** https://twiggy-genie-nu-two.vercel.app
+- **MCP Endpoint:** `https://twiggy-genie-nu-two.vercel.app/mcp` (Streamable HTTP, stateless JSON-RPC, Bearer auth)
 
 ---
 
@@ -215,8 +215,8 @@ cd frontend && npm run lint && npm run build
 ## Deploying to Vercel
 `vercel.json` uses Vercel **Services** (beta): `web` serves the site, `api` serves `/api/*`, `/mcp` and `/mcp/`, all on one URL.
 
-1. Import the repo as one project and leave the root directory as the repo root.
-2. Set `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `SESSION_SECRET`, `ANTHROPIC_API_KEY`, the `LLM_*` and `FALLBACK_LLM_*` variables and `APP_BASE_URL` (the public URL).
+1. Import the GitHub repo as one project and leave the root directory as the repo root. Every push to `main` then deploys to production; pull requests get a preview.
+2. Set `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `SESSION_SECRET`, `ENV=production`, the `LLM_*` and `FALLBACK_LLM_*` variables, and `APP_BASE_URL` and `CORS_ORIGINS` (both the public URL). `ANTHROPIC_API_KEY` is optional.
 3. Seed once from your machine: `python -m backend.seed`.
 4. Check `<LIVE_URL>/api/health`, then mint a token and call `<LIVE_URL>/mcp`.
 
@@ -226,7 +226,7 @@ cd frontend && npm run lint && npm run build
 
 ## Known Limits
 - Rate limits are counted in memory per server instance, so they slow abuse down but are not a global quota.
-- Claude is billed per token. If it fails or runs out of credit, Genie falls back to Gemini, whose main model allows 500 free requests a day (a chat turn uses about 2 to 4). When all models models are busy, Genie says so and keeps the cart and preview.
+- Claude is billed per token. If it fails or runs out of credit, Genie falls back to Gemini, whose main model allows 500 free requests a day (a chat turn uses about 2 to 4). When all models are busy, Genie says so and keeps the cart and preview.
 - Allergen checks cover the allergens tagged in the dataset. The app tells the user when an allergen they entered is not one it can check.
 - Restaurants in other cities can be browsed and ordered from with a warning, because the assessment data mixes cities. `ENFORCE_DELIVERY_RANGE=true` turns that warning into a block.
 
