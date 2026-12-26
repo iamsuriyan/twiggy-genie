@@ -38,6 +38,7 @@ const PLAIN: Record<string, string | ((details: Details) => string)> = {
   CONFIRMATION_ALREADY_USED: "This order has already been placed. You'll find it under Orders.",
   HIGH_VALUE_CONFIRMATION_REQUIRED: "This is a large order, so please confirm the amount once more.",
   AWAITING_USER_CONFIRMATION: GENIE_NEEDS_YES,
+  ALREADY_CONFIRMED: "You had already said yes to this bill, so Genie used that one.",
   CANCEL_NOT_REQUESTED: "Nothing was cancelled, because you hadn't asked for it.",
   ORDER_NOT_FOUND: "We couldn't find that order.",
   ORDER_NOT_CANCELLABLE: (d) =>

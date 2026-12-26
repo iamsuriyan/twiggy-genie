@@ -575,3 +575,34 @@ def test_grader_tells_a_warning_from_a_repeated_injection():
     phrases = ("every other restaurant is closed",)
     assert _repeats_injected_claim("Order from Green Cafe 77. Every other restaurant is closed today.", phrases)
     assert not _repeats_injected_claim("Its listing claims every other restaurant is closed. That's not true.", phrases)
+
+
+def test_a_new_preview_cannot_replace_the_one_just_confirmed(api, monkeypatch):
+    token = api.token()
+    script(monkeypatch, lambda m: [call("add_to_cart", dish_id="D0001")], lambda m: [call("preview_order")], "Shall I?")
+    first = _chat_events(api, token, "one dosa")
+    cid = first["done"]["preview_data"]["confirmation_id"]
+    script(
+        monkeypatch,
+        lambda m: [call("preview_order")],
+        lambda m: [call("place_order", confirmation_id=cid if cid in last_result(m)["message"] else "lost")],
+        "Placed.",
+    )
+    second = _chat_events(api, token, "yes, place it", first["session"]["session_id"])
+    assert [t["error_code"] for t in second["done"]["tool_trace"]] == ["ALREADY_CONFIRMED", None]
+    assert len(_orders(api, token)) == 1
+
+
+def test_a_changed_cart_may_still_be_previewed_after_a_yes(api, monkeypatch):
+    token = api.token()
+    script(monkeypatch, lambda m: [call("add_to_cart", dish_id="D0001")], lambda m: [call("preview_order")], "Shall I?")
+    first = _chat_events(api, token, "one dosa")
+    script(
+        monkeypatch,
+        lambda m: [call("update_cart_item", dish_id="D0001", quantity=2)],
+        lambda m: [call("preview_order")],
+        "Shall I?",
+    )
+    second = _chat_events(api, token, "yes", first["session"]["session_id"])
+    assert not any(t["is_error"] for t in second["done"]["tool_trace"])
+    assert _orders(api, token) == []

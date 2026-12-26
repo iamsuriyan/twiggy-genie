@@ -8,9 +8,11 @@ import { AuthFrame } from "@/components/AuthFrame";
 import { AllergenField, DietField } from "@/components/ProfileFields";
 import { Alert, Button, Field, inputClass } from "@/components/ui";
 import { ApiError, CITIES, apiFetch } from "@/lib/api";
+import { useReady } from "@/lib/useReady";
 
 export default function SignupPage() {
   const router = useRouter();
+  const ready = useReady();
   const { user, refreshUser } = useAuth();
   const [form, setForm] = useState({
     name: "",
@@ -115,7 +117,7 @@ export default function SignupPage() {
           </Field>
 
           {error && <Alert tone="error">{error}</Alert>}
-          <Button type="submit" size="lg" className="w-full" busy={submitting}>
+          <Button type="submit" size="lg" className="w-full" busy={submitting} disabled={!ready}>
             Create account
           </Button>
         </form>

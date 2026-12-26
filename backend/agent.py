@@ -278,10 +278,13 @@ def _gate_tool_call(
     user_profile: dict[str, Any],
     pending: Optional[PendingConfirmation],
     last_reply: str = "",
+    confirmation_open: bool = True,
 ) -> Optional[dict[str, Any]]:
     """Refuse consequential tool calls the user did not ask for. Returns an error payload or None.
 
     `args` may be adjusted: only this function decides `high_value_confirmed`.
+    `confirmation_open` is False once this turn has tried to place the pending order or changed the
+    cart, after which a fresh preview is legitimate.
     """
     user_texts = [*earlier_user_texts, user_message]
 
@@ -307,6 +310,13 @@ def _gate_tool_call(
                     total=pending.total,
                 )
             args["high_value_confirmed"] = True
+
+    elif name == "preview_order" and pending and confirmation_open and is_affirmative(user_message, pending.total):
+        # A new preview would replace the one the user just said yes to, and make them confirm again.
+        return _blocked(
+            "ALREADY_CONFIRMED",
+            f'The user has just confirmed this order. Call place_order(confirmation_id="{pending.confirmation_id}") now.',
+        )
 
     elif name == "preview_order" and str(args.get("delivery_address") or "").strip():
         address = str(args["delivery_address"])
@@ -554,6 +564,8 @@ async def run_genie_turn(
     placed_order: Optional[dict[str, Any]] = None
     seen_dishes: list[dict[str, Any]] = []
     cart_changed = False
+    tried_pending = False
+    answer_now = False
     total_tokens = 0
     total_llm_ms = 0
     models_used: list[str] = []
@@ -576,7 +588,7 @@ async def run_genie_turn(
                     messages,
                     tools=openai_tools,
                     # Spend the last step answering with what we have instead of on another call.
-                    tool_choice="none" if step == steps_limit - 1 and steps_limit > 1 else "auto",
+                    tool_choice="none" if answer_now or (step == steps_limit - 1 and steps_limit > 1) else "auto",
                     temperature=0.2,
                     max_tokens=900,
                     deadline=deadline,
@@ -630,14 +642,19 @@ async def run_genie_turn(
                         user_profile=user_profile,
                         pending=pending,
                         last_reply=last_reply,
+                        confirmation_open=not (tried_pending or cart_changed),
                     )
                 )
+                if fn_name == "place_order" and pending and args.get("confirmation_id") == pending.confirmation_id:
+                    tried_pending = True
                 if refusal is not None:
                     is_err, payload = True, refusal
                 else:
                     is_err, payload = await mcp_client.call_tool(fn_name, args)
                 if payload.get("code") == "HIGH_VALUE_CONFIRMATION_REQUIRED" and pending:
                     second_confirm_total = pending.total
+                if payload.get("code") == "AWAITING_USER_CONFIRMATION" and preview_data:
+                    answer_now = True  # Only the user can move this forward, so stop calling tools and ask.
                 tool_ms = int((time.monotonic() - t0) * 1000)
 
                 sanitized_payload, security_flags = _sanitize_tool_payload_for_llm(payload)

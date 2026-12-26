@@ -8,9 +8,11 @@ import { useAuth } from "@/components/AuthContext";
 import { AuthFrame } from "@/components/AuthFrame";
 import { Alert, Button, Field, inputClass } from "@/components/ui";
 import { ApiError, DEMO_ACCOUNTS, apiFetch } from "@/lib/api";
+import { useReady } from "@/lib/useReady";
 
 export default function LoginPage() {
   const router = useRouter();
+  const ready = useReady();
   const { user, refreshUser } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -74,7 +76,7 @@ export default function LoginPage() {
               className={inputClass}
             />
           </Field>
-          <Button type="submit" size="lg" className="w-full" busy={submitting !== null && submitting === email} disabled={submitting !== null}>
+          <Button type="submit" size="lg" className="w-full" busy={submitting !== null && submitting === email} disabled={!ready || submitting !== null}>
             Sign in
           </Button>
         </form>
@@ -86,7 +88,7 @@ export default function LoginPage() {
               <li key={account.email}>
                 <button
                   type="button"
-                  disabled={submitting !== null}
+                  disabled={!ready || submitting !== null}
                   onClick={() => signIn({ email: account.email, password: account.password })}
                   className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-brand-soft disabled:opacity-60"
                 >
